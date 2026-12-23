@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a bug in ASTRO IDE, Circuit Lab, 3D Pins, Telemetry Scope, or MCP Server.
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: workstation
+    attributes:
+      label: Affected Workstation
+      options:
+        - Home Hub
+        - Code IDE & Serial Monitor
+        - Scope & Split Telemetry
+        - Circuit Lab
+        - Hardware Parts Studio
+        - Library Manager
+        - 3D Pins Explorer
+        - AI Copilot & MCP Server
+        - Rust Backend / CLI / Toolchain
+    validations:
+      required: true
+
+  - type: input
+    id: board
+    attributes:
+      label: Target MCU Board (if applicable)
+      placeholder: "e.g., ESP32-S3 DevKitC, Teensy 4.1, Arduino Uno R3"
+
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, browser, ASTRO version, and arduino-cli version (if used).
+      placeholder: "Windows 11, Chrome 131, ASTRO v1.0.0, arduino-cli 1.0.4"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ASTRO and switch to ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Expected Behavior & Logs
+      description: Paste any relevant terminal, browser console, or Serial Monitor output.

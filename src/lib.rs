@@ -1,0 +1,11 @@
+pub mod ai;
+pub mod diagnostics;
+pub mod ingest;
+pub mod mcp;
+pub mod protocol;
+pub mod ring_buffer;
+pub mod server;
+pub mod simulator;
+pub mod toolchain;
+pub mod usb_doctor;
+pub mod workspace;

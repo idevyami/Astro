@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: astro-windows-x86_64
+            bin: astro.exe
+          - os: ubuntu-latest
+            artifact: astro-linux-x86_64
+            bin: astro
+          - os: macos-latest
+            artifact: astro-macos-aarch64
+            bin: astro
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Test & Build Embedded Web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test & Build Release Binary
+        run: |
+          cargo test --all-targets
+          cargo build --release
+
+      - name: Package Binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "target/release/${{ matrix.bin }}", "README.md", "LICENSE" -DestinationPath "${{ matrix.artifact }}.zip"
+
+      - name: Package Binary (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          tar -czf "${{ matrix.artifact }}.tar.gz" -C target/release "${{ matrix.bin }}" -C ../.. README.md LICENSE
+
+      - name: Upload Release Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ${{ matrix.artifact }}.zip
+            ${{ matrix.artifact }}.tar.gz

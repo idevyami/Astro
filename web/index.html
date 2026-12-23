@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASTRO — Robotics Embedded IDE & Telemetry Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <div id="app" data-view="home">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"><span class="core-dot"></span></div>
+          <div class="brand-text">
+            <span class="brand-name">ASTRO</span>
+            <span class="brand-sub">ROBOTICS IDE</span>
+          </div>
+        </div>
+
+        <button id="btn-cmd-palette" class="cmd-trigger" title="Open Command Palette (Ctrl+K)">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span>Search files, hardware & snippets...</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+      </div>
+
+      <div class="hardware-bar">
+        <div class="hw-pill">
+          <span class="hw-pill-lbl">BOARD</span>
+          <select id="sel-board" class="select-hw" title="Target Microcontroller Board"></select>
+        </div>
+        <div class="hw-pill">
+          <span class="hw-pill-lbl">PORT</span>
+          <select id="sel-source" class="select-hw" title="Hardware Port or Simulator">
+            <option value="demo">SIMULATOR (Demo 1kHz)</option>
+          </select>
+          <select id="sel-baud" class="select-compact" title="Serial Monitor Baud Rate (match Serial.begin)">
+            <option value="9600">9600</option>
+            <option value="57600">57600</option>
+            <option value="115200" selected>115200</option>
+            <option value="230400">230400</option>
+            <option value="921600">921600</option>
+          </select>
+          <button id="btn-refresh-ports" class="icon-btn" title="Scan USB Serial Ports" aria-label="Scan USB Serial Ports">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button id="btn-usb-doctor" class="icon-btn" title="USB & Flash Doctor (VID/PID & Boot Guide)" aria-label="USB Doctor">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          </button>
+        </div>
+        <button id="btn-verify" class="btn btn-verify" title="Compile Active Sketch (Ctrl+Shift+B)">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+          VERIFY
+        </button>
+        <button id="btn-flash" class="btn btn-flash" title="Compile & Flash to Board via USB">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          FLASH
+        </button>
+        <button id="btn-ota-flash" class="btn btn-subtle" title="Wireless ESP32 OTA Flash">OTA</button>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-quick-agent" class="btn btn-subtle" title="Quick ASTRO Agent Bar (Ctrl+J)">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L15 8.5L22 9.5L17 14L18.2 21L12 17.8L5.8 21L7 14L2 9.5L9 8.5L12 2Z"/></svg>
+          AGENT
+        </button>
+        <span id="transport-badge" class="badge badge-sim">SIMULATOR</span>
+        <span id="hud-rate" class="rate-pill">0 Hz</span>
+      </div>
+    </header>
+
+    <div class="ide-body">
+      <nav class="activity-rail" aria-label="Workspace Views">
+        <button class="rail-btn active" data-mode="home" title="ASTRO Mission Control Hub">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          <span>HOME</span>
+        </button>
+        <button class="rail-btn" data-mode="code" title="Code IDE & Serial Monitor">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          <span>CODE</span>
+        </button>
+        <button class="rail-btn" data-mode="split" title="Split: Code + Live Telemetry">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+          <span>SPLIT</span>
+        </button>
+        <button class="rail-btn" data-mode="studio" title="1kHz Oscilloscope, FFT & 3D IMU">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>SCOPE</span>
+        </button>
+        <button class="rail-btn" data-mode="lab" title="Circuit Lab — Wokwi-Style Interactive Wiring & Live Simulator">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="7" cy="12" r="2"/><circle cx="17" cy="12" r="2"/><path d="M9 12h6"/></svg>
+          <span>LAB</span>
+        </button>
+        <button class="rail-btn" data-mode="parts" title="Robotics Hardware, Wiring & Calculators">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>PARTS</span>
+        </button>
+        <button class="rail-btn" data-mode="libs" title="Arduino & ESP32 Library Manager">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>LIBS</span>
+        </button>
+        <button class="rail-btn" data-mode="pinout" title="Interactive 3D Board Pinout Explorer">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5"/></svg>
+          <span>3D PINS</span>
+        </button>
+        <button class="rail-btn rail-ai" data-mode="ai" title="AI Robotics Copilot & MCP Server">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+          <span>AI</span>
+        </button>
+      </nav>
+
+      <div class="ide-stage">
+        <section class="home-pane" id="home-pane"></section>
+        <section class="ide-pane" id="ide-pane">
+          <aside class="sidebar" id="code-sidebar">
+            <div class="sidebar-head">
+              <div class="sidebar-mode-seg" role="group" aria-label="Sidebar View">
+                <button class="sb-seg active" data-sb-mode="files" title="Workspace Files">FILES</button>
+                <button class="sb-seg" data-sb-mode="search" title="Search Across All Workspace Files (Ctrl+Shift+F)">SEARCH</button>
+              </div>
+              <button id="btn-new-file" class="btn btn-subtle" title="Create New Sketch">+ NEW</button>
+            </div>
+            <div id="sb-files-pane" class="sb-pane active">
+              <div class="sidebar-search-wrap">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="file-tree-search" class="sidebar-search" type="text" placeholder="Filter files..." autocomplete="off" />
+              </div>
+              <div id="file-tree" class="file-tree"></div>
+            </div>
+            <div id="sb-search-pane" class="sb-pane">
+              <div class="sidebar-search-wrap">
+                <input id="ws-global-search" class="sidebar-search" type="text" placeholder="Search all sketches..." autocomplete="off" />
+                <button id="btn-ws-search-regex" class="btn btn-ghost" style="padding:2px 5px" title="Toggle Regex">.*</button>
+              </div>
+              <div id="ws-search-status" class="mono-dim" style="padding:4px 9px;font-size:9.5px">Type to search across workspace</div>
+              <div id="ws-search-results" class="file-tree"></div>
+            </div>
+            <div class="sidebar-footer">
+              <div class="board-spec-card" id="board-spec-card">
+                <div class="spec-name">ESP32 DevKit v1</div>
+                <div class="spec-meta">240 MHz · 4MB Flash · 520KB RAM</div>
+              </div>
+            </div>
+          </aside>
+
+          <div class="editor-column">
+            <div class="editor-topbar">
+              <div class="editor-tabs-cluster">
+                <button id="btn-toggle-sidebar" class="btn btn-ghost active" title="Toggle Explorer Sidebar (Ctrl+B)">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+                </button>
+                <div id="editor-tabs" class="editor-tabs"></div>
+              </div>
+              <div class="editor-actions">
+                <span id="save-status" class="mono-dim">Saved</span>
+                <span id="autosave-pill" class="autosave-pill hidden" title="Auto-Save enabled">AUTO</span>
+                <button id="btn-editor-find" class="btn btn-ghost" title="Find & Replace (Ctrl+H)">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  FIND
+                </button>
+                <button id="btn-editor-format" class="btn btn-ghost" title="Format C/C++ Code (Alt+Shift+F)">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="16" y2="18"/></svg>
+                  FMT
+                </button>
+                <button id="btn-editor-diff" class="btn btn-ghost" title="View Unsaved Changes Diff vs Disk">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M5 8h4M7 6v4M15 16h4"/></svg>
+                  DIFF
+                </button>
+                <button id="btn-editor-zen" class="btn btn-ghost" title="Zen Focus Mode — hide sidebars &amp; dock (Ctrl+Shift+Z)">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                  ZEN
+                </button>
+                <div class="studio-pop-wrap">
+                  <button id="btn-editor-settings-pop" class="btn btn-ghost" title="Editor Settings, Auto-Save &amp; Quick Edit Tools">
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                  </button>
+                  <div id="editor-settings-popover" class="studio-popover hidden">
+                    <div class="pop-sec-title">EDITOR VIEW</div>
+                    <div class="pop-row">
+                      <span>Font Size</span>
+                      <div class="pop-stepper">
+                        <button id="btn-ed-font-dec" class="btn btn-ghost">-</button>
+                        <span id="val-ed-font" class="mono-val">13px</span>
+                        <button id="btn-ed-font-inc" class="btn btn-ghost">+</button>
+                      </div>
+                    </div>
+                    <div class="pop-row">
+                      <span>Auto-Save (1.5s)</span>
+                      <button id="btn-ed-autosave" class="btn btn-ghost">OFF</button>
+                    </div>
+                    <div class="pop-row">
+                      <span>Word Wrap</span>
+                      <button id="btn-ed-wrap" class="btn btn-ghost">OFF</button>
+                    </div>
+                    <div class="pop-row">
+                      <span>Whitespace</span>
+                      <button id="btn-ed-ws" class="btn btn-ghost">OFF</button>
+                    </div>
+                    <div class="pop-row">
+                      <span>Minimap</span>
+                      <button id="btn-ed-minimap" class="btn btn-ghost active">ON</button>
+                    </div>
+                    <div class="pop-sec-title">EDITING &amp; FOLDING</div>
+                    <div class="pop-btn-grid" style="grid-template-columns:1fr 1fr">
+                      <button id="btn-ed-dup-line" class="btn btn-ghost" title="Ctrl+Shift+D">Dup Line</button>
+                      <button id="btn-ed-comment" class="btn btn-ghost" title="Ctrl+/">Comment</button>
+                      <button id="btn-ed-sort" class="btn btn-ghost">Sort Lines</button>
+                      <button id="btn-ed-pragma" class="btn btn-ghost">#pragma once</button>
+                      <button id="btn-ed-fold-all" class="btn btn-ghost">Fold All</button>
+                      <button id="btn-ed-unfold-all" class="btn btn-ghost">Unfold All</button>
+                      <button id="btn-ed-goto" class="btn btn-ghost" title="Ctrl+G">Go to Line</button>
+                      <button id="btn-ed-bm" class="btn btn-ghost" title="Ctrl+F2">Bookmark</button>
+                    </div>
+                  </div>
+                </div>
+                <button id="btn-toggle-drawer" class="btn btn-ghost active" title="Toggle Inspector Drawer (Outline, Problems, Pins, Snippets, Tools)">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+                </button>
+                <button id="btn-snippets" class="btn btn-subtle" title="Open Command Palette &amp; Snippets (Ctrl+K)">+ SNIPPET</button>
+                <button id="btn-save" class="btn btn-subtle" title="Save File (Ctrl+S)">SAVE</button>
+              </div>
+            </div>
+
+            <div id="editor-breadcrumb" class="editor-breadcrumb">
+              <div class="crumb-trail" id="crumb-trail">
+                <span class="crumb-file">No file open</span>
+              </div>
+              <div class="crumb-meta">
+                <span id="crumb-metrics" class="crumb-metrics" title="Live Sketch Metrics (Lines · Functions · Est. Static RAM)">0 ln · 0 fn</span>
+                <button id="btn-crumb-bm" class="crumb-pill hidden" title="Jump to next bookmarked line (F2)">BM: 0</button>
+                <button id="btn-crumb-goto" class="crumb-pill" title="Go to Line (Ctrl+G)">Ln 1, Col 1</button>
+              </div>
+            </div>
+
+            <div class="editor-stage-row">
+              <div class="editor-viewport-wrap">
+                <div id="editor-find-bar" class="editor-floating-bar hidden">
+                  <div class="find-row">
+                    <input id="inp-find-query" class="find-input" type="text" placeholder="Find..." autocomplete="off" />
+                    <button id="btn-find-case" class="btn btn-ghost" title="Match Case">Aa</button>
+                    <button id="btn-find-word" class="btn btn-ghost" title="Whole Word">ab</button>
+                    <button id="btn-find-regex" class="btn btn-ghost" title="Use Regular Expression">.*</button>
+                    <span id="find-match-count" class="mono-dim find-count">0/0</span>
+                    <button id="btn-find-prev" class="btn btn-ghost" title="Previous Match (Shift+Enter)">Prev</button>
+                    <button id="btn-find-next" class="btn btn-ghost" title="Next Match (Enter)">Next</button>
+                    <button id="btn-find-close" class="btn btn-ghost" title="Close (Esc)">×</button>
+                  </div>
+                  <div id="find-replace-row" class="find-row">
+                    <input id="inp-replace-text" class="find-input" type="text" placeholder="Replace with..." autocomplete="off" />
+                    <button id="btn-replace-one" class="btn btn-subtle">Replace</button>
+                    <button id="btn-replace-all" class="btn btn-verify">Replace All</button>
+                  </div>
+                </div>
+
+                <div id="editor-goto-bar" class="editor-floating-bar goto-bar hidden">
+                  <span class="mono-dim">GO TO LINE:</span>
+                  <input id="inp-goto-line" class="find-input" type="text" placeholder="line or line:col" autocomplete="off" style="width:130px" />
+                  <button id="btn-goto-go" class="btn btn-verify">JUMP</button>
+                  <button id="btn-goto-close" class="btn btn-ghost">×</button>
+                </div>
+
+                <div id="editor-diff-view" class="editor-diff-view hidden">
+                  <div class="diff-view-head">
+                    <div class="diff-view-title">
+                      <span>UNSAVED DIFF VS DISK</span>
+                      <span id="diff-view-stats" class="mono-dim">+0 / -0</span>
+                    </div>
+                    <div style="display:flex;gap:6px">
+                      <button id="btn-diff-revert" class="btn btn-flash">REVERT TO DISK</button>
+                      <button id="btn-diff-close" class="btn btn-subtle">CLOSE DIFF</button>
+                    </div>
+                  </div>
+                  <div id="editor-diff-body" class="diff-view-body"></div>
+                </div>
+
+                <div id="code-editor" class="code-editor"></div>
+              </div>
+
+              <aside id="code-right-drawer" class="code-right-drawer">
+                <div class="drawer-tabs drawer-tabs-5">
+                  <button class="drawer-tab active" data-drawer="outline">OUTLINE</button>
+                  <button class="drawer-tab" data-drawer="problems">PROBS <span id="drawer-prob-count" class="dock-count">0</span></button>
+                  <button class="drawer-tab" data-drawer="pins">PINS</button>
+                  <button class="drawer-tab" data-drawer="snippets">SNIPS</button>
+                  <button class="drawer-tab" data-drawer="tools">TOOLS</button>
+                </div>
+                <div id="drawer-outline" class="drawer-body active">
+                  <input id="outline-filter" class="drawer-filter" type="text" placeholder="Filter symbols..." autocomplete="off" />
+                  <div id="outline-list" class="drawer-list"></div>
+                  <div id="outline-todos-wrap" class="outline-todos-wrap hidden">
+                    <div class="drawer-sec-head">TODO / FIXME <span id="outline-todo-count" class="dock-count">0</span></div>
+                    <div id="outline-todo-list" class="outline-todo-list"></div>
+                  </div>
+                </div>
+                <div id="drawer-problems" class="drawer-body">
+                  <div class="drawer-subbar">
+                    <span id="drawer-prob-summary" class="mono-dim">0 issues</span>
+                    <button id="btn-drawer-fix-all" class="btn btn-verify" title="Apply all safe static analyzer quick-fixes">FIX ALL SAFE</button>
+                  </div>
+                  <div id="drawer-problems-list" class="drawer-list"></div>
+                </div>
+                <div id="drawer-pins" class="drawer-body">
+                  <div class="drawer-subbar">
+                    <span id="drawer-pins-summary" class="mono-dim">0 pins used</span>
+                  </div>
+                  <div id="drawer-pins-table" class="drawer-list"></div>
+                </div>
+                <div id="drawer-snippets" class="drawer-body">
+                  <input id="snippets-filter" class="drawer-filter" type="text" placeholder="Filter snippets..." autocomplete="off" />
+                  <div id="drawer-snippets-list" class="drawer-list"></div>
+                </div>
+                <div id="drawer-tools" class="drawer-body">
+                  <div class="drawer-list" style="gap:10px">
+                    <div class="tool-card">
+                      <div class="tool-card-head">
+                        <span>BITWISE &amp; REGISTER LAB</span>
+                        <button id="btn-bit-insert" class="btn btn-ghost" style="padding:1px 6px;font-size:9px" title="Insert Hex literal into editor">INSERT</button>
+                      </div>
+                      <input id="inp-bit-expr" class="drawer-filter" style="margin:0" type="text" value="0xA5" placeholder="0x1F, 0b1010, 1<<5, 255" autocomplete="off" />
+                      <div id="bit-readout" class="bit-readout"></div>
+                      <div id="bit-toggle-grid" class="bit-toggle-grid" title="Click any bit (15..0) to flip"></div>
+                    </div>
+                    <div class="tool-card">
+                      <div class="tool-card-head">
+                        <span>ESP32 PARTITION ANALYZER</span>
+                      </div>
+                      <select id="sel-part-scheme" class="select-compact" style="width:100%">
+                        <option value="default_4mb" selected>Default 4MB (2x 1.25MB OTA)</option>
+                        <option value="huge_app_4mb">Huge APP 4MB (3MB No-OTA)</option>
+                        <option value="min_spiffs_4mb">Minimal SPIFFS 4MB (2x 1.9MB)</option>
+                        <option value="default_8mb">8MB Flash (2x 3.25MB OTA)</option>
+                      </select>
+                      <div id="part-visual-bar" class="part-visual-bar"></div>
+                      <div id="part-legend" class="part-legend"></div>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+            </div>
+
+            <div id="dock-resizer" class="dock-resizer" title="Drag to resize terminal"></div>
+
+            <div class="bottom-dock" id="bottom-dock">
+              <div class="dock-header">
+                <div class="dock-tabs">
+                  <button class="dock-tab active" data-dock="serial">SERIAL MONITOR</button>
+                  <button class="dock-tab" data-dock="build">BUILD OUTPUT <span id="build-err-badge" class="dock-count">0</span></button>
+                  <button class="dock-tab" data-dock="lint">SAFETY LINT <span id="lint-badge" class="dock-count">0</span></button>
+                  <button class="dock-tab" data-dock="crash">CRASH DOCTOR <span id="crash-badge" class="dock-count">0</span></button>
+                </div>
+                <div class="dock-actions">
+                  <div class="studio-pop-wrap">
+                    <button id="btn-serial-macros-pop" class="btn btn-subtle" title="Quick Macros &amp; Auto-Repeat Interval">MACROS</button>
+                    <div id="serial-macros-popover" class="studio-popover dock-pop-up hidden">
+                      <div class="pop-sec-title">QUICK SERIAL MACROS</div>
+                      <div class="macro-bar macro-pop-grid" id="serial-macro-bar">
+                        <button class="macro-pill" data-macro="SET kp 8.0">kp=8</button>
+                        <button class="macro-pill" data-macro="SET kp 4.5">kp=4.5</button>
+                        <button class="macro-pill" data-macro="SET setpoint 45">sp=45</button>
+                        <button class="macro-pill" data-macro="SET setpoint 0">sp=0</button>
+                        <button id="btn-add-macro" class="macro-pill" title="Add custom Serial macro">+ MACRO</button>
+                      </div>
+                      <div class="pop-row">
+                        <span>Repeat Last</span>
+                        <select id="sel-macro-repeat" class="select-compact" title="Auto-repeat last sent command/macro interval">
+                          <option value="0" selected>Off</option>
+                          <option value="250">250ms</option>
+                          <option value="500">500ms</option>
+                          <option value="1000">1.0s</option>
+                          <option value="2000">2.0s</option>
+                          <option value="5000">5.0s</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                  <button id="btn-serial-freeze" class="btn btn-ghost" title="Freeze display while buffering incoming serial lines">FREEZE</button>
+                  <button id="btn-serial-ts" class="btn btn-ghost" title="Toggle millisecond timestamps [HH:MM:SS.mmm] + delta ms">TIME</button>
+                  <button id="btn-serial-hex" class="btn btn-ghost" title="Cycle Display Mode: ASCII | HEX | DUAL Hex-Dump">ASCII</button>
+                  <button id="btn-serial-copy" class="btn btn-ghost" title="Copy all visible/filtered serial lines to clipboard">COPY</button>
+                  <button id="btn-serial-scroll" class="btn btn-ghost active" title="Smart Auto-Scroll (pauses when you scroll up)">AUTO</button>
+                  <div class="studio-pop-wrap">
+                    <button id="btn-serial-tools-pop" class="btn btn-ghost" title="Plotter, Bus Decoder, Marker &amp; Log Export">TOOLS</button>
+                    <div id="serial-tools-popover" class="studio-popover dock-pop-up hidden">
+                      <div class="pop-sec-title">DECODERS &amp; PLOTTER</div>
+                      <div class="pop-row">
+                        <span>Auto-Plotter</span>
+                        <button id="btn-serial-plot" class="btn btn-ghost active" title="Auto-detect key:val and CSV lines -> Scope">ON</button>
+                      </div>
+                      <div class="pop-row">
+                        <span>CAN / Modbus</span>
+                        <button id="btn-serial-decode" class="btn btn-ghost active" title="Decode live CAN / CANopen / DJI / Modbus RTU frames">ON</button>
+                      </div>
+                      <div class="pop-sec-title">SESSION ACTIONS</div>
+                      <div class="pop-btn-grid" style="grid-template-columns:1fr 1fr">
+                        <button id="btn-serial-mark" class="btn btn-ghost" title="Insert timestamped divider marker">MARK</button>
+                        <button id="btn-serial-test-bus" class="btn btn-ghost" title="Inject sample CAN / Modbus / ANSI lines">TEST BUS</button>
+                        <button id="btn-serial-save" class="btn btn-subtle" title="Export captured serial log (.log)">EXPORT .LOG</button>
+                        <button id="btn-serial-save-txt" class="btn btn-subtle" title="Export captured serial log (.txt)">EXPORT .TXT</button>
+                      </div>
+                    </div>
+                  </div>
+                  <button id="btn-dock-max" class="btn btn-ghost" title="Maximize / Restore Bottom Dock">MAX</button>
+                  <button id="btn-clear-dock" class="btn btn-ghost">CLEAR</button>
+                </div>
+              </div>
+
+              <div id="dock-serial" class="dock-body active">
+                <div class="dock-subbar">
+                  <div class="serial-filter-bar">
+                    <button class="btn btn-ghost active" data-sfilter="all">ALL</button>
+                    <button class="btn btn-ghost" data-sfilter="err">ERR <span id="sfilter-err-cnt" class="sfilter-cnt">0</span></button>
+                    <button class="btn btn-ghost" data-sfilter="warn">WARN <span id="sfilter-warn-cnt" class="sfilter-cnt">0</span></button>
+                    <button class="btn btn-ghost" data-sfilter="sys">SYS</button>
+                    <button class="btn btn-ghost" data-sfilter="tx">TX</button>
+                    <input id="serial-search" class="serial-search" type="text" placeholder="Include filter..." />
+                    <input id="serial-exclude" class="serial-search serial-exclude" type="text" placeholder="-Exclude..." title="Hide lines matching this text or regex" />
+                    <button id="btn-serial-regex" class="btn btn-ghost" title="Toggle Regular Expression filter">.*</button>
+                    <span id="serial-plot-pill" class="mono-dim hidden" title="Auto-detected key:val / CSV frames piped to Scope">Plot: 0</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px">
+                    <span id="serial-baud-warn" class="baud-warn-pill hidden" title="Sketch Serial.begin() baud does not match monitor baud"></span>
+                    <span id="serial-stats-pill" class="mono-dim" title="Live Serial RX/TX Throughput">RX: 0B · TX: 0B</span>
+                    <span id="serial-health-pill" class="mono-dim" style="cursor:pointer" title="24/7 Burn-In Stability Monitor (click to reset counters)">Reboots: 0 · WDT: 0 · Brownout: 0</span>
+                    <span id="serial-heap-pill" class="mono-dim">Heap: —</span>
+                  </div>
+                </div>
+                <div id="serial-panic-banner" class="serial-panic-banner hidden">
+                  <span id="serial-panic-text">ESP32 Panic detected</span>
+                  <button id="btn-serial-panic-jump" class="btn btn-flash">OPEN CRASH DOCTOR</button>
+                </div>
+                <div id="serial-log" class="terminal-log"></div>
+                <form id="serial-form" class="serial-input-row">
+                  <button type="button" id="btn-serial-tx-mode" class="btn btn-ghost" title="Toggle TX Send Mode: ASCII text vs raw HEX bytes (e.g. AA 55 01)">TX: ASCII</button>
+                  <input id="serial-input" type="text" placeholder="Send command (Up/Down for history, e.g. SET kp 8.5)..." autocomplete="off" />
+                  <select id="sel-serial-eol" class="select-compact" title="Line ending appended on send">
+                    <option value="lf" selected>LF (\n)</option>
+                    <option value="crlf">CRLF (\r\n)</option>
+                    <option value="none">No EOL</option>
+                  </select>
+                  <button type="submit" class="btn btn-subtle">SEND</button>
+                </form>
+              </div>
+
+              <div id="dock-build" class="dock-body">
+                <div class="dock-subbar">
+                  <div id="build-mem-bar" class="build-mem-bar"><span class="mono-dim">Compiler &amp; Flash Output</span></div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <div class="studio-pop-wrap">
+                      <button id="btn-build-history-pop" class="btn btn-ghost" title="Build History &amp; Flash/RAM Delta">HISTORY</button>
+                      <div id="build-history-popover" class="studio-popover hidden" style="min-width:300px;bottom:calc(100% + 6px);top:auto">
+                        <div class="pop-sec-title">RECENT BUILDS &amp; MEMORY DELTA</div>
+                        <div id="build-history-list" class="build-history-list">
+                          <div class="mono-dim">No builds recorded yet.</div>
+                        </div>
+                      </div>
+                    </div>
+                    <button id="btn-build-diagnose" class="btn btn-flash">
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L15 8.5L22 9.5L17 14L18.2 21L12 17.8L5.8 21L7 14L2 9.5L9 8.5L12 2Z"/></svg>
+                      DIAGNOSE &amp; PATCH
+                    </button>
+                  </div>
+                </div>
+                <div id="build-errors-list" class="build-errors-strip hidden"></div>
+                <div id="build-elf-symbols" class="elf-symbols-strip hidden"></div>
+                <pre id="build-log" class="terminal-log">Click VERIFY to compile the active sketch or FLASH to upload to your board.</pre>
+              </div>
+
+              <div id="dock-lint" class="dock-body">
+                <div class="dock-subbar">
+                  <span id="lint-summary-pill" class="mono-dim">Embedded Static Analyzer</span>
+                  <button id="btn-lint-fix-all" class="btn btn-verify" title="Apply all safe deterministic auto-fixes">FIX ALL SAFE ISSUES</button>
+                </div>
+                <div id="lint-deps-bar" class="lint-deps-bar hidden"></div>
+                <div id="lint-list" class="diag-list"></div>
+              </div>
+
+              <div id="dock-crash" class="dock-body">
+                <div class="dock-subbar">
+                  <span class="mono-dim">Live ESP32 Guru Meditation, Brownout, Watchdog &amp; Backtrace Decoder</span>
+                  <div style="display:flex;gap:6px">
+                    <button id="btn-copy-diag-report" class="btn btn-ghost" title="Copy full Markdown Diagnostic Bundle">
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      COPY REPORT
+                    </button>
+                    <button id="btn-test-crash" class="btn btn-ghost" title="Inject a realistic ESP32 crash dump to test Crash Doctor">TEST SAMPLE CRASH</button>
+                    <button id="btn-run-crash-scan" class="btn btn-subtle">SCAN SERIAL LOG</button>
+                    <button id="btn-crash-diagnose" class="btn btn-flash">
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L15 8.5L22 9.5L17 14L18.2 21L12 17.8L5.8 21L7 14L2 9.5L9 8.5L12 2Z"/></svg>
+                      DIAGNOSE &amp; PATCH
+                    </button>
+                  </div>
+                </div>
+                <div id="crash-list" class="diag-list"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div id="split-resizer" class="split-resizer" title="Drag to resize Split panes · Double-click to reset 50/50"></div>
+
+        <section class="studio-pane" id="studio-pane" data-studio-layout="all">
+          <div class="studio-topbar" id="studio-banner">
+            <div class="studio-status-cluster">
+              <span class="studio-mode-pill" id="banner-mode-title" title="Switch to a live USB COM port in the top bar anytime">VIRTUAL SIM</span>
+              <span id="banner-mode-desc" class="hidden"></span>
+              <div class="studio-kpi-inline">
+                <span class="kpi-pill"><em>RATE</em><strong id="kpi-rate">0 Hz</strong></span>
+                <span class="kpi-pill"><em>OVERSHOOT</em><strong id="kpi-os">0.0%</strong></span>
+                <span class="kpi-pill"><em>ERROR</em><strong id="kpi-err">0.00°</strong></span>
+                <span class="kpi-pill"><em>PEAK</em><strong id="kpi-fft">— Hz</strong></span>
+              </div>
+            </div>
+
+            <div class="studio-layout-switcher" role="group" aria-label="Telemetry Panel Layout">
+              <button class="layout-seg active" data-studio-layout="all" title="Show Oscilloscope, FFT, 3D Attitude & PID Tuner">All Panels</button>
+              <button class="layout-seg" data-studio-layout="scope_fft" title="Show Oscilloscope + FFT Spectrum">Scope + FFT</button>
+              <button class="layout-seg" data-studio-layout="scope_only" title="Maximize Oscilloscope full-screen">Scope Only</button>
+              <button class="layout-seg" data-studio-layout="pose_pid" title="Focus on 3D Attitude Viewport + Live PID Tuner">3D + PID</button>
+            </div>
+
+            <div class="banner-actions">
+              <button id="btn-pause" class="btn btn-subtle">Pause</button>
+              <button id="btn-record" class="btn btn-record btn-subtle">Rec</button>
+              <div class="studio-pop-wrap">
+                <button id="btn-csv-pop" class="btn btn-ghost" title="Replay, Compare or Export CSV telemetry">CSV</button>
+                <div id="csv-popover" class="studio-popover hidden">
+                  <div class="pop-sec-title">CSV TELEMETRY DATA</div>
+                  <label class="btn btn-subtle" style="width:100%;justify-content:center" title="Replay a recorded CSV telemetry file">
+                    Load Replay CSV
+                    <input id="input-csv-replay" type="file" accept=".csv" hidden />
+                  </label>
+                  <label class="btn btn-subtle" style="width:100%;justify-content:center" title="Overlay a second CSV run to compare PID tuning before/after">
+                    Overlay Diff CSV
+                    <input id="input-csv-diff" type="file" accept=".csv" hidden />
+                  </label>
+                  <button id="btn-clear-diff" class="btn btn-ghost hidden" style="width:100%">Clear Diff Overlay</button>
+                  <a class="btn btn-verify" style="width:100%;justify-content:center;text-decoration:none" href="/api/export.csv" download="astro_telemetry.csv">Export Current CSV</a>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="csv-diff-banner" class="csv-diff-banner hidden"></div>
+
+          <div class="studio-grid">
+            <div class="studio-left">
+              <div class="panel scope-panel">
+                <div class="panel-header">
+                  <div class="panel-title-group">
+                    <span class="panel-title">OSCILLOSCOPE</span>
+                    <span id="scope-cursor" class="mono-dim">Hover to inspect · Click for A/B cursors · Scroll to zoom</span>
+                  </div>
+                  <div class="panel-controls">
+                    <select id="sel-window" class="select-compact" title="Timebase Window">
+                      <option value="0.5">0.5 s</option>
+                      <option value="1">1.0 s</option>
+                      <option value="2">2.0 s</option>
+                      <option value="4" selected>4.0 s</option>
+                      <option value="8">8.0 s</option>
+                      <option value="15">15.0 s</option>
+                    </select>
+                    <button id="btn-scope-xy" class="btn btn-ghost" title="Toggle Time-Domain vs XY Phase Portrait">Phase XY</button>
+                    <button id="btn-scope-stats" class="btn btn-ghost" title="Show Per-Channel MIN/MAX/AVG/RMS/P2P Table">Stats</button>
+                    <button id="btn-trigger" class="btn btn-ghost" title="Cycle Edge Trigger: Off / Rising / Falling">Trigger: Off</button>
+                    <button id="btn-autoscale" class="btn btn-ghost active" title="Toggle Automatic Y-Axis Scaling">Auto Y</button>
+                    <div class="studio-pop-wrap">
+                      <button id="btn-scope-tools-pop" class="btn btn-subtle" title="Open DSP, Math, Trigger & Export tools">Tools</button>
+                      <div id="scope-tools-popover" class="studio-popover hidden">
+                        <div class="pop-sec-title">DSP &amp; MATH OVERLAY</div>
+                        <div class="pop-row">
+                          <span>PT1 LPF</span>
+                          <select id="sel-scope-lpf" class="select-compact" title="Live PT1 Low-Pass Filter Overlay">
+                            <option value="0" selected>OFF</option>
+                            <option value="5">5 Hz</option>
+                            <option value="15">15 Hz</option>
+                            <option value="30">30 Hz</option>
+                          </select>
+                        </div>
+                        <div class="pop-row">
+                          <span>Math Ch</span>
+                          <select id="sel-scope-math" class="select-compact" title="Live Derived Math Channel Overlay">
+                            <option value="off" selected>OFF</option>
+                            <option value="err">ERR (Ch0-Ch1)</option>
+                            <option value="deriv">d/dt (Ch1)</option>
+                            <option value="abs">|Ch1|</option>
+                          </select>
+                        </div>
+                        <div class="pop-sec-title">EDGE TRIGGER</div>
+                        <div class="pop-row">
+                          <span>Source / Lvl</span>
+                          <div style="display:flex;gap:4px">
+                            <select id="sel-trig-ch" class="select-compact" title="Trigger Source Channel">
+                              <option value="0">Ch0</option>
+                              <option value="1" selected>Ch1</option>
+                              <option value="2">Ch2</option>
+                              <option value="3">Ch3</option>
+                            </select>
+                            <input id="inp-trig-level" class="select-compact" type="number" step="1" value="0" style="width:50px" title="Trigger Threshold Level" />
+                          </div>
+                        </div>
+                        <div class="pop-btn-grid">
+                          <button id="btn-scope-single" class="btn btn-ghost" title="Arm Single-Shot Trigger">SINGLE</button>
+                          <button id="btn-scope-yminus" class="btn btn-ghost" title="Zoom Out Y-Axis">-Y</button>
+                          <button id="btn-scope-yplus" class="btn btn-ghost" title="Zoom In Y-Axis">+Y</button>
+                        </div>
+                        <div class="pop-btn-grid">
+                          <button id="btn-scope-clear-cursors" class="btn btn-ghost" title="Clear A/B cursors">CLR A/B</button>
+                          <button id="btn-scope-png" class="btn btn-ghost" title="Save PNG snapshot">PNG</button>
+                          <button id="btn-scope-reset-view" class="btn btn-ghost" title="Reset Scope zoom, scrub, math & cursors">RESET</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="canvas-wrap"><canvas id="scope-canvas"></canvas></div>
+                <div class="scope-scrub-bar" id="scope-scrub-bar">
+                  <span class="mono-dim" style="flex-shrink:0">HISTORY</span>
+                  <input id="sl-scope-scrub" type="range" min="0" max="16" step="0.1" value="0" style="flex:1;min-width:80px" title="Scrub backward through recorded 1kHz buffer" />
+                  <span id="val-scope-scrub" class="mono-val" style="min-width:40px;text-align:right">LIVE</span>
+                  <button id="btn-scope-live" class="btn btn-ghost active" style="padding:1px 6px;font-size:9.5px" title="Jump back to live tail">LIVE</button>
+                  <button id="btn-scope-mark" class="btn btn-subtle" style="padding:1px 6px;font-size:9.5px" title="Bookmark current timestamp on oscilloscope">+ MARK</button>
+                  <div id="scope-bookmark-bar" class="scope-bookmark-bar"></div>
+                </div>
+                <div id="channel-bar" class="channel-bar"></div>
+              </div>
+
+              <div class="panel fft-panel">
+                <div class="panel-header">
+                  <div class="panel-title-group">
+                    <span class="panel-title">FFT SPECTRUM</span>
+                    <span id="fft-peak" class="mono-dim">Peak: — Hz</span>
+                  </div>
+                  <div class="panel-controls">
+                    <button id="btn-fft-mode" class="btn btn-ghost" title="Toggle Live Spectrum vs Waterfall Spectrogram">SPEC</button>
+                    <button id="btn-fft-log" class="btn btn-ghost" title="Toggle Linear vs Logarithmic Frequency Axis">LOG Hz</button>
+                    <select id="sel-fft-channel" class="select-compact" title="FFT Input Channel"></select>
+                    <button id="btn-fft-notch-cpp" class="btn btn-verify" title="Insert Auto-Advised Biquad Notch Filter C++ into Code Editor">NOTCH C++</button>
+                    <div class="studio-pop-wrap">
+                      <button id="btn-fft-opt-pop" class="btn btn-subtle" title="FFT Window, Size & Peak Reset">OPT</button>
+                      <div id="fft-opt-popover" class="studio-popover hidden">
+                        <div class="pop-sec-title">FFT SETTINGS</div>
+                        <div class="pop-row">
+                          <span>Window</span>
+                          <select id="sel-fft-window" class="select-compact" title="FFT Window Function">
+                            <option value="hann" selected>Hann</option>
+                            <option value="hamming">Hamming</option>
+                            <option value="blackman">Blackman</option>
+                            <option value="rect">Rect</option>
+                          </select>
+                        </div>
+                        <div class="pop-row">
+                          <span>FFT Size</span>
+                          <select id="sel-fft-size" class="select-compact" title="FFT Sample Size">
+                            <option value="512">512</option>
+                            <option value="1024" selected>1024</option>
+                            <option value="2048">2048</option>
+                          </select>
+                        </div>
+                        <button id="btn-fft-reset" class="btn btn-ghost" style="width:100%" title="Reset Peak-Hold & Spectrogram History">CLR PEAK / WATERFALL</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="canvas-wrap"><canvas id="fft-canvas"></canvas></div>
+              </div>
+            </div>
+
+            <div class="studio-right">
+              <div class="panel pose-panel">
+                <div class="panel-header">
+                  <span class="panel-title">3D ATTITUDE</span>
+                  <div class="panel-controls">
+                    <select id="sel-3d-rig" class="select-compact" title="Select 3D Attitude Model">
+                      <option value="quadcopter" selected>Quadcopter</option>
+                      <option value="rover">4WD Rover</option>
+                      <option value="imu_gimbal">IMU Gimbal</option>
+                      <option value="balancing_bot">2WD Balancing Bot</option>
+                      <option value="robot_arm">6-DoF Robot Arm</option>
+                      <option value="hexapod">Hexapod Walker</option>
+                    </select>
+                    <button id="btn-3d-expand" class="btn btn-ghost" title="Expand 3D Attitude full-height">Expand</button>
+                    <div class="studio-pop-wrap">
+                      <button id="btn-3d-opt-pop" class="btn btn-subtle" title="3D Display, Lighting, Vectors & Custom STL/OBJ">3D Options</button>
+                      <div id="pose-opt-popover" class="studio-popover hidden">
+                        <div class="pop-sec-title">3D VIEWPORT OVERLAYS</div>
+                        <div class="pop-btn-grid">
+                          <button id="btn-3d-trail" class="btn btn-ghost active" title="Toggle 3D Attitude Trajectory Ribbon">Trail</button>
+                          <button id="btn-3d-vectors" class="btn btn-ghost active" title="Toggle Body Thrust & World Gravity Vectors">Vectors</button>
+                          <button id="btn-3d-wireframe" class="btn btn-ghost" title="Toggle CAD Wireframe Mesh">Wire</button>
+                        </div>
+                        <div class="pop-row">
+                          <span>Lighting</span>
+                          <button id="btn-3d-theme" class="btn btn-ghost" title="Cycle 3D Studio Lighting">STUDIO</button>
+                        </div>
+                        <div class="pop-sec-title">CUSTOM ROBOT MESH</div>
+                        <label class="btn btn-subtle" style="width:100%;justify-content:center" title="Load your custom .STL or .OBJ robot chassis">
+                          Upload .STL / .OBJ
+                          <input id="input-3d-model" type="file" accept=".stl,.obj" hidden />
+                        </label>
+                        <button id="btn-reset-3d" class="btn btn-ghost hidden" style="width:100%">Reset Default Model</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div id="viewport-3d" class="viewport-3d">
+                  <div id="quat-readout" class="euler-hud">R: 0.0° · P: 0.0° · Y: 0.0°</div>
+                  <div class="viewport-hint">Drag to orbit · Scroll to zoom</div>
+                </div>
+              </div>
+
+              <div class="panel tuner-panel">
+                <div class="panel-header">
+                  <span class="panel-title">LIVE PID TUNER</span>
+                  <button id="btn-autostep" class="btn btn-ghost active">AUTO STEP</button>
+                </div>
+                <div class="tuner-body">
+                  <div id="pid-diag-card" class="pid-diag-card optimal">
+                    <div id="pid-diag-head" class="pid-diag-head">Monitoring Closed-Loop</div>
+                    <div id="pid-diag-advice" class="pid-diag-advice">Enable AUTO STEP or click +KICK to evaluate step response overshoot & damping.</div>
+                  </div>
+                  <div class="pid-preset-row">
+                    <button class="btn btn-ghost" data-pid-preset="smooth" title="Smooth damped response (Kp 3.0, Ki 0.8, Kd 0.36)">SMOOTH</button>
+                    <button class="btn btn-ghost" data-pid-preset="locked" title="Crisp locked-in response (Kp 6.5, Ki 1.6, Kd 0.42)">LOCKED-IN</button>
+                    <button class="btn btn-ghost" data-pid-preset="stiff" title="Aggressive industrial response (Kp 12.0, Ki 2.4, Kd 0.65)">STIFF</button>
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head"><label for="sl-kp">Kp (Proportional)</label><span id="val-kp" class="mono-val">4.50</span></div>
+                    <input id="sl-kp" type="range" min="0" max="25" step="0.1" value="4.5" />
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head"><label for="sl-ki">Ki (Integral)</label><span id="val-ki" class="mono-val">1.20</span></div>
+                    <input id="sl-ki" type="range" min="0" max="10" step="0.05" value="1.2" />
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head"><label for="sl-kd">Kd (Derivative)</label><span id="val-kd" class="mono-val">0.28</span></div>
+                    <input id="sl-kd" type="range" min="0" max="2" step="0.02" value="0.28" />
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head"><label for="sl-setpoint">Setpoint (deg)</label><span id="val-setpoint" class="mono-val">35.0°</span></div>
+                    <input id="sl-setpoint" type="range" min="-80" max="80" step="1" value="35" />
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head"><label for="sl-noise">Sensor Ripple / Noise</label><span id="val-noise" class="mono-val">0.35</span></div>
+                    <input id="sl-noise" type="range" min="0" max="3" step="0.05" value="0.35" />
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head"><label for="sl-load">Constant Load Torque</label><span id="val-load" class="mono-val">0.0</span></div>
+                    <input id="sl-load" type="range" min="-40" max="40" step="1" value="0" />
+                  </div>
+                  <div class="slider-row">
+                    <div class="slider-head"><label for="sel-encoder-ppr">Encoder Quantization</label><select id="sel-encoder-ppr" class="select-compact" title="Simulate discrete rotary encoder PPR"><option value="0" selected>Ideal (Continuous)</option><option value="4096">4096 PPR (AS5600 12-bit)</option><option value="600">600 PPR (Optical)</option><option value="360">360 PPR (1.0° Coarse)</option><option value="60">60 PPR (Hall Sensor)</option></select></div>
+                  </div>
+                  <div class="tuner-actions">
+                    <button id="btn-kick-pos" class="btn btn-flash">+ KICK</button>
+                    <button id="btn-kick-neg" class="btn btn-subtle">− KICK</button>
+                    <button id="btn-reset" class="btn btn-ghost">RESET</button>
+                  </div>
+                  <div class="autotune-box">
+                    <div class="autotune-row">
+                      <select id="sel-autotune-profile" class="select-compact" title="PID Auto-Tune Algorithm">
+                        <option value="tyreus_luyben" selected>Tyreus-Luyben (Damped)</option>
+                        <option value="ziegler_nichols">Ziegler-Nichols (Fast)</option>
+                        <option value="pessen_integral">Pessen Integral (Stiff)</option>
+                      </select>
+                      <button id="btn-autotune" class="btn btn-verify" title="Run live Astrom-Hagglund relay feedback PID auto-tuner">AUTO-TUNE</button>
+                      <button id="btn-copy-pid-cpp" class="btn btn-ghost" title="Insert tuned Kp/Ki/Kd constants into active sketch">C++</button>
+                    </div>
+                    <div id="autotune-status" class="autotune-status mono-dim">Relay Auto-Tuner ready (Åström–Hägglund)</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="lab-pane" id="lab-pane"></section>
+        <section class="parts-pane" id="parts-pane">
+          <div class="parts-topbar">
+            <div class="parts-topbar-brand">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+              <span class="parts-topbar-title">HARDWARE STUDIO</span>
+              <span class="parts-topbar-pill">30 MODULES · 28 CALCS · 6 BOARDS</span>
+            </div>
+            <div class="parts-tab-strip" role="tablist">
+              <button class="parts-tab-btn active" data-parts-tab="catalog" role="tab">CATALOG &amp; WIRING</button>
+              <button class="parts-tab-btn" data-parts-tab="composer" role="tab">STACK COMPOSER</button>
+              <button class="parts-tab-btn" data-parts-tab="calculators" role="tab">CALCULATORS (28)</button>
+              <button class="parts-tab-btn" data-parts-tab="i2c_ref" role="tab">I2C &amp; BUS REF</button>
+              <button class="parts-tab-btn" data-parts-tab="pinouts" role="tab">MCU PINOUTS</button>
+            </div>
+            <div class="parts-board-sync">
+              <span class="mono-dim" style="font-size:9.5px;letter-spacing:.08em">TARGET:</span>
+              <select id="sel-parts-board" class="select-compact" title="Sync target MCU across Parts Studio & Stack Composer">
+                <option value="esp32">ESP32 DevKit</option>
+                <option value="esp32s3">ESP32-S3</option>
+                <option value="uno">Arduino Uno</option>
+                <option value="teensy41">Teensy 4.1</option>
+                <option value="pico">RP2040 Pico</option>
+                <option value="stm32">STM32 Blue Pill</option>
+              </select>
+            </div>
+          </div>
+          <div id="composer-host" class="parts-tab-panel hidden"></div>
+          <div id="parts-catalog-host" class="parts-tab-panel"></div>
+        </section>
+
+        <section class="libs-pane" id="libs-pane"></section>
+
+        <section class="pinout-pane" id="pinout-pane"></section>
+        <section class="ai-pane" id="ai-pane"></section>
+      </div>
+    </div>
+
+    <footer class="statusbar">
+      <div class="status-left">
+        <span id="sb-board" class="sb-item">ESP32 DevKit v1</span>
+        <button id="sb-toolchain" class="sb-item sb-btn" title="Open 1-Click Toolchain & Board Core Manager">Checking arduino-cli...</button>
+      </div>
+      <div class="status-right">
+        <span id="sb-cursor" class="sb-item">Ln 1, Col 1</span>
+        <button id="sb-shortcuts" class="sb-item sb-btn" title="Keyboard Shortcuts (?)">⌨ SHORTCUTS (?)</button>
+        <span class="sb-item">C++ / Arduino</span>
+        <span class="sb-item">UTF-8</span>
+        <span class="sb-item sb-ver">ASTRO v0.1.0</span>
+      </div>
+    </footer>
+  </div>
+
+  <div id="modal-new-file" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Create New Sketch or File">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>Create New Sketch / File</span>
+        <button type="button" class="modal-close" data-close-modal="modal-new-file" aria-label="Close modal">×</button>
+      </div>
+      <form id="form-new-file" class="modal-body">
+        <label class="field-lbl">File path inside workspace
+          <input id="inp-new-file" type="text" placeholder="e.g. rover_arm/rover_arm.ino" required />
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-new-file">CANCEL</button>
+          <button type="submit" class="btn btn-flash">CREATE FILE</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-custom-lib" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Install Library Manually">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>Install Library Manually (GitHub / Local ZIP)</span>
+        <button type="button" class="modal-close" data-close-modal="modal-custom-lib" aria-label="Close modal">×</button>
+      </div>
+      <form id="form-custom-lib" class="modal-body">
+        <label class="field-lbl">Source Type
+          <select id="sel-lib-kind" class="select-hw">
+            <option value="git">Git Repository URL (GitHub / GitLab)</option>
+            <option value="zip">Local .ZIP Archive Path</option>
+          </select>
+        </label>
+        <label class="field-lbl">Repository URL or File Path
+          <input id="inp-lib-source" type="text" placeholder="https://github.com/simplefoc/Arduino-FOC.git" required />
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-custom-lib">CANCEL</button>
+          <button type="submit" class="btn btn-flash">INSTALL LIBRARY</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-usb-doctor" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="USB and Flash Doctor">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <span>ASTRO USB &amp; Flash Doctor</span>
+        <button type="button" class="modal-close" data-close-modal="modal-usb-doctor" aria-label="Close modal">×</button>
+      </div>
+      <div id="usb-doctor-body" class="modal-body">Scanning USB-Serial ports...</div>
+    </div>
+  </div>
+
+  <div id="modal-ota" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Wireless ESP32 OTA Flash">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>Wireless ESP32 OTA Flash</span>
+        <button type="button" class="modal-close" data-close-modal="modal-ota" aria-label="Close modal">×</button>
+      </div>
+      <form id="form-ota" class="modal-body">
+        <label class="field-lbl">Robot IP Address or mDNS Hostname
+          <input id="inp-ota-ip" type="text" placeholder="e.g. 192.168.1.42 or astro-bot.local" required />
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-ota">CANCEL</button>
+          <button type="submit" class="btn btn-flash">FLASH OVER WI-FI</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-toolchain" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Toolchain and Board Core Manager">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <span>1-Click Toolchain &amp; Board Core Manager</span>
+        <button type="button" class="modal-close" data-close-modal="modal-toolchain" aria-label="Close modal">×</button>
+      </div>
+      <div id="toolchain-body" class="modal-body">Checking installed board cores...</div>
+    </div>
+  </div>
+
+  <div id="modal-quick-agent" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Quick ASTRO Agent Command">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <span>Quick ASTRO Agent Command (Ctrl+J)</span>
+        <button type="button" class="modal-close" data-close-modal="modal-quick-agent" aria-label="Close modal">×</button>
+      </div>
+      <form id="form-quick-agent" class="modal-body">
+        <p class="mono-dim" style="margin-bottom:8px">Command ASTRO Agent from any view — edits code, compiles, fixes errors, or tunes PID automatically.</p>
+        <div style="display:flex;gap:8px">
+          <input id="inp-quick-agent" type="text" style="flex:1" placeholder="e.g. 'Convert delay() to millis() and compile' or 'کد سنسور MPU6050 اضافه کن'" required />
+          <button type="submit" class="btn btn-flash">RUN</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-shortcuts" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="ASTRO Keyboard Shortcuts">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <span>⌨ ASTRO Keyboard Shortcuts & Pro Controls</span>
+        <button type="button" class="modal-close" data-close-modal="modal-shortcuts" aria-label="Close modal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="kbd-grid">
+          <div class="kbd-group">
+            <div class="kbd-group-title">IDE & AGENT</div>
+            <div class="kbd-row"><span>Command Palette</span><kbd>Ctrl+K</kbd></div>
+            <div class="kbd-row"><span>Quick AI Agent</span><kbd>Ctrl+J</kbd></div>
+            <div class="kbd-row"><span>Save Active File</span><kbd>Ctrl+S</kbd></div>
+            <div class="kbd-row"><span>Verify / Compile</span><kbd>Ctrl+B</kbd></div>
+            <div class="kbd-row"><span>Toggle Shortcuts</span><kbd>?</kbd></div>
+          </div>
+          <div class="kbd-group">
+            <div class="kbd-group-title">CIRCUIT LAB STUDIO</div>
+            <div class="kbd-row"><span>Rotate Selected Part</span><kbd>R</kbd></div>
+            <div class="kbd-row"><span>Duplicate Part</span><kbd>Ctrl+D</kbd></div>
+            <div class="kbd-row"><span>Delete Part / Wire</span><kbd>Del</kbd></div>
+            <div class="kbd-row"><span>Undo Circuit Edit</span><kbd>Ctrl+Z</kbd></div>
+            <div class="kbd-row"><span>Zoom / Pan Canvas</span><kbd>Scroll / Drag</kbd></div>
+          </div>
+          <div class="kbd-group">
+            <div class="kbd-group-title">SCOPE & 3D VIEWPORT</div>
+            <div class="kbd-row"><span>A/B Scope Cursors</span><kbd>Shift+Drag</kbd></div>
+            <div class="kbd-row"><span>Orbit 3D Rig / PCB</span><kbd>Left Drag</kbd></div>
+            <div class="kbd-row"><span>Reset 3D Camera</span><kbd>Double-Click</kbd></div>
+            <div class="kbd-row"><span>CAD Mesh Mode</span><kbd>WIRE Btn</kbd></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

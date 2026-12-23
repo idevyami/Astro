@@ -1,0 +1,9 @@
+/target
+Cargo.lock
+web/node_modules
+web/dist
+*.csv
+*.log
+.DS_Store
+Thumbs.db
+web/.tmp_astro_tests.mjs

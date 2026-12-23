@@ -1,0 +1,31 @@
+[package]
+name = "astro"
+version = "1.0.0"
+edition = "2021"
+authors = ["Astro Contributors"]
+description = "Robotics-first Embedded IDE, 3D Hardware Studio, 1kHz Telemetry & MCP Server — single Rust binary."
+license = "MIT"
+readme = "README.md"
+keywords = ["robotics", "telemetry", "embedded", "esp32", "mcp"]
+categories = ["command-line-utilities", "hardware-support", "visualization"]
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+mime_guess = "2"
+open = "5"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = "4"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

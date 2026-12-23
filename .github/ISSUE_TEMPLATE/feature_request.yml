@@ -1,0 +1,35 @@
+name: Feature Request
+description: Propose a new MCU board, circuit part, robotics calculator, or IDE capability.
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - New MCU Board / 3D Pinout
+        - New Circuit Lab Part / Preset
+        - New Engineering Calculator / Module
+        - Library Manager / Manifest Format
+        - Code IDE / Static Linter Rule
+        - AI Copilot / MCP Tool
+        - Scope / FFT / 3D Rig
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Engineering Problem / Use Case
+      description: What real-world robotics or embedded workflow does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the expected UX, electrical specs, or API behavior.
+    validations:
+      required: true
