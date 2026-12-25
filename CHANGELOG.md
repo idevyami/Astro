@@ -64,6 +64,15 @@ been published from this working tree.
   file cannot be saved, avoiding compilation/flashing of stale code.
 - Fixed a cross-platform Clippy `needless_bool` warning in the workspace
   symlink/reparse-point check so Linux and macOS CI pass with `-D warnings`.
+- Failed `replace_sketch` agent saves now restore the originating tab's content
+  and dirty state (not only the visible editor), so rejected code cannot
+  reappear after switching tabs.
+- Telemetry CSV export now fetches `/api/export.csv` through the authenticated
+  fetch wrapper and downloads a blob, so authenticated sessions can export CSV.
+- Local ZIP library paths may contain spaces while still rejecting control
+  characters and leading `-`; git URLs still reject whitespace.
+- Corrected reverse-proxy guidance for the loopback Host allowlist (use a
+  private-interface bind with `--auth-token` for public hostnames).
 
 ### Testing
 - **153/153 automated tests passing** (57 Rust: 12 unit + 45 integration; 96 Web

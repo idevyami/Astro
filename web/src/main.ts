@@ -2476,6 +2476,28 @@ btnClearDiff?.addEventListener("click", () => {
   document.getElementById("csv-diff-banner")?.classList.add("hidden");
   showToast("Cleared CSV diff overlay", "info");
 });
+const btnExportCsv = document.getElementById("btn-export-csv") as HTMLButtonElement | null;
+btnExportCsv?.addEventListener("click", async () => {
+  btnExportCsv.disabled = true;
+  try {
+    const res = await fetch("/api/export.csv");
+    if (!res.ok) throw new Error(await readApiError(res));
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "astro_telemetry.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast("Exported telemetry CSV", "ok");
+  } catch (err) {
+    showToast(`CSV export failed: ${String(err)}`, "err");
+  } finally {
+    btnExportCsv.disabled = false;
+  }
+});
 
 // === PHASE 4: CUSTOM 3D ROBOT CHASSIS (.STL / .OBJ) & PRESET RIGS ===
 const sel3dRig = document.getElementById("sel-3d-rig") as HTMLSelectElement | null;
@@ -2559,18 +2581,29 @@ async function executeAgentAction(action: AgentAction): Promise<{ ok: boolean; o
         const code = String(a.code || "");
         if (!code) return { ok: false, output: "Empty code provided." };
         if (!activeFilePath) return { ok: false, output: "No active sketch file is open." };
+        const originPath = activeFilePath;
+        const originTab = openTabs.find((t) => t.path === originPath);
         const prevCode = editor.getContent();
+        const prevTabContent = originTab?.content;
+        const prevTabDirty = originTab?.dirty;
         try {
-          sessionStorage.setItem("astro_last_agent_backup", JSON.stringify({ path: activeFilePath, content: prevCode, ts: Date.now() }));
+          sessionStorage.setItem("astro_last_agent_backup", JSON.stringify({ path: originPath, content: prevCode, ts: Date.now() }));
         } catch { /* ignore quota */ }
         editor.setContent(code);
         const saved = await saveActiveFile();
         if (!saved) {
-          editor.setContent(prevCode);
+          if (originTab) {
+            originTab.content = prevTabContent ?? prevCode;
+            originTab.dirty = prevTabDirty ?? true;
+          }
+          if (activeFilePath === originPath) {
+            editor.setContent(prevCode);
+          }
+          renderEditorTabs();
           return { ok: false, output: "Failed to save sketch; previous editor content restored." };
         }
         runStaticLinter();
-        return { ok: true, output: `Updated & saved ${activeFilePath} (${code.split("\n").length} lines · backup ready).`, previousCode: prevCode };
+        return { ok: true, output: `Updated & saved ${originPath} (${code.split("\n").length} lines · backup ready).`, previousCode: prevCode };
       }
       case "insert_code": {
         const code = String(a.code || "");

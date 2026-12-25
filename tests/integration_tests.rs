@@ -661,6 +661,12 @@ fn toolchain_input_validators_reject_invalid_values() {
         validate_custom_library("zip", "C:\\libs\\my_lib.zip").unwrap(),
         ("zip", "C:\\libs\\my_lib.zip")
     );
+    assert_eq!(
+        validate_custom_library("zip", "C:\\Users\\Jane Doe\\Downloads\\Sensor.zip").unwrap(),
+        ("zip", "C:\\Users\\Jane Doe\\Downloads\\Sensor.zip")
+    );
+    assert!(validate_custom_library("zip", "C:\\libs\\bad\nname.zip").is_err());
+    assert!(validate_custom_library("git", "https://example.com/a b.git").is_err());
 
     assert!(validate_core_id("").is_err());
     assert!(validate_core_id("esp32").is_err());

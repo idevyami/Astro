@@ -13,8 +13,9 @@ grants.
 - **Local desktop (default):** Keep plain HTTP/WebSocket bound to `127.0.0.1`.
   Do not add native TLS to the desktop binary.
 - **Remote or LAN deployment:** Terminate TLS at a reverse proxy (Caddy, Nginx,
-  Traefik, or an organization gateway) and forward to ASTRO over loopback or a
-  private interface. Do not expose plain HTTP beyond a trusted network.
+  Traefik, or an organization gateway) and forward to ASTRO over a private
+  interface with `--auth-token` (or over loopback for localhost-only access).
+  Do not expose plain HTTP beyond a trusted network.
 - **Native TLS:** Not recommended for v1.0.0. It would add certificate
   management, renewal, and key-storage complexity to a local desktop tool
   without improving the default loopback threat model.
@@ -32,13 +33,23 @@ centralized access logs without changing the application's trust model.
 
 - Forward `Host`, `Origin`, and `Sec-Fetch-Site` headers unchanged so ASTRO's
   same-origin checks continue to work.
+- **Loopback Host allowlist:** A loopback-bound ASTRO only accepts `Host`
+  values `localhost`, `127.0.0.1`, `::1`, or the bound IP. If the public
+  hostname is `astro.example`, proxying to `127.0.0.1` with `Host:
+  astro.example` is rejected with HTTP 403 `invalid_host`. For a public
+  hostname, bind ASTRO to a private interface with `--host <private-ip>
+  --auth-token <token>` and firewall the port to the proxy only; non-loopback
+  binds skip the loopback Host allowlist and still enforce same-origin
+  `Origin`/`Host` checks. Do not rewrite `Host` to `127.0.0.1`, because the
+  browser's `Origin` would no longer match.
+- For same-host localhost-only access, proxy to `http://127.0.0.1:7331` and
+  keep `Host: 127.0.0.1:7331` (or `localhost:7331`).
 - Preserve WebSocket upgrade headers for `/ws` and `/ws/console`.
 - Set `client_max_body_size 4m` (matching ASTRO's request-body cap) or lower.
 - Do not log query strings containing `?token=`; prefer the `Authorization:
   Bearer` header for API clients.
-- Keep ASTRO bound to `127.0.0.1` behind the proxy when possible; if the proxy
-  runs on another host, bind ASTRO to a private interface with `--auth-token`
-  and firewall the port to the proxy only.
+- A configurable trusted-host allowlist for loopback-bound public hostnames is
+  not implemented in v1.0.0; use the private-interface topology above.
 
 ## 2. Rate Limiting
 

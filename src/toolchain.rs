@@ -359,14 +359,13 @@ pub fn validate_custom_library<'a>(
     if clean_source.len() > 512 {
         return Err("Library source is too long (max 512 characters).".to_string());
     }
-    if clean_source.starts_with('-')
-        || clean_source
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace())
-    {
+    if clean_source.starts_with('-') || clean_source.chars().any(|c| c.is_control()) {
         return Err(
-            "Library source contains invalid characters, whitespace, or leading '-'.".to_string(),
+            "Library source contains invalid control characters or a leading '-'.".to_string(),
         );
+    }
+    if clean_kind == "git" && clean_source.chars().any(|c| c.is_whitespace()) {
+        return Err("Git library source cannot contain whitespace.".to_string());
     }
     if clean_kind == "zip" && !clean_source.to_ascii_lowercase().ends_with(".zip") {
         return Err("ZIP library source must point to a .zip file.".to_string());
@@ -1520,6 +1519,8 @@ mod tests {
         assert!(validate_library_name("foo;bar").is_err());
         assert!(validate_library_name("Simple FOC@2.3.1").is_ok());
         assert!(validate_custom_library("zip", "C:\\libs\\lib.txt").is_err());
+        assert!(validate_custom_library("zip", "C:\\Users\\Jane Doe\\Sensor.zip").is_ok());
+        assert!(validate_custom_library("zip", "C:\\libs\\bad\nname.zip").is_err());
         assert!(validate_custom_library("git", "https://example.com/a b.git").is_err());
         assert!(validate_serial_port("/dev/../etc/passwd").is_err());
     }
