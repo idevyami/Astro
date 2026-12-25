@@ -62,6 +62,8 @@ been published from this working tree.
   WebSocket requests, requests approval grants for mutating actions, and rolls
   back editor state if a save fails. Build and OTA flash now abort if a dirty
   file cannot be saved, avoiding compilation/flashing of stale code.
+- Fixed a cross-platform Clippy `needless_bool` warning in the workspace
+  symlink/reparse-point check so Linux and macOS CI pass with `-D warnings`.
 
 ### Testing
 - **153/153 automated tests passing** (57 Rust: 12 unit + 45 integration; 96 Web
@@ -80,6 +82,8 @@ been published from this working tree.
 - CI now has least-privilege `contents: read` permissions, job timeouts, and a
   dedicated `security-audit` job that installs `cargo-audit` 0.23.0 and audits
   `Cargo.lock`.
+- CI and release workflows install `libudev-dev` and `pkg-config` on Linux so
+  `serialport`/`libudev-sys` builds on Ubuntu runners.
 - Updated yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and
   `pin-project-lite` 0.2.17 to non-yanked versions; `cargo audit` reports 0
   vulnerabilities and 0 warnings across 223 Rust dependencies.

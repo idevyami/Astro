@@ -113,7 +113,7 @@ tests are **not** a substitute for physical validation.
 | CI dependency audit job added | PASS (static review) | `security-audit` job installs `cargo-audit` 0.23.0 and runs `cargo audit` |
 | Release workflow uses `--locked`, rustfmt, clippy, checksums | PASS (static review) | `.github/workflows/release.yml` |
 | Release packaging simulation | PASS | Local zip/tar packaging + SHA-256 verification; extracted binary reports `astro 1.0.0` |
-| GitHub Actions CI execution | NOT TESTED | Pending branch push/PR |
+| GitHub Actions CI execution | PASS | CI run `51863673500` on PR #1: ubuntu-latest, macos-latest, windows-latest, and security-audit all succeeded |
 | Release artifact publish / tag | NOT TESTED | Intentionally not performed |
 
 ## 6. Deployment Security Decisions
@@ -132,9 +132,13 @@ See [DEPLOYMENT_SECURITY.md](DEPLOYMENT_SECURITY.md) for the full rationale.
 ## 7. Git State
 
 - Base commit: `c6846150aa5ce7545d66506ed9cace60817ed3c1`.
-- Branch: `release/astro-hardening-closure`.
-- Commit, push, PR, and CI status are recorded in the final report and updated
-  after GitHub verification.
+- Branch: `release/astro-hardening-closure` (pushed to `origin`).
+- Commits:
+  - `f1147434e2735efef207c51cd7ef00824eca0903` — `chore(release): complete ASTRO hardening validation`
+  - `9967514be0f2526dfd2a742fded6c03bca57bcf6` — `fix(ci): install libudev-dev on Linux runners`
+  - `4ac23e568a1ea7f059af8c3ea38cf6f2e6d74ab3` — `fix(workspace): satisfy cross-platform clippy check`
+- Pull request: https://github.com/idevyami/Astro/pull/1
+- GitHub Actions CI: run `51863673500` — all jobs passed.
 - No release tag or public GitHub Release was created.
 
 ## 8. Release Readiness
@@ -149,15 +153,14 @@ Rationale:
   because no supported board or `arduino-cli` is available on the validation
   host.
 - `cargo deny` is not configured and was not run.
-- GitHub Actions CI and release publishing are **NOT TESTED** until the branch is
-  pushed and CI completes.
+- GitHub Actions CI passed on all three OS runners and the `security-audit` job;
+  release publishing was intentionally not performed.
 
 Required before publishing a production release:
 
-1. Confirm GitHub Actions CI (including `security-audit`) passes on the branch/PR.
-2. Execute the hardware validation procedure in `HARDWARE_VALIDATION.md` on each
+1. Execute the hardware validation procedure in `HARDWARE_VALIDATION.md` on each
    supported board and record evidence.
-3. Decide whether to adopt reverse-proxy TLS/rate limits for any non-local
+2. Decide whether to adopt reverse-proxy TLS/rate limits for any non-local
    deployment.
-4. Tag and publish only after the above are complete; do not publish from this
-   validation host.
+3. Review and merge PR #1 after approval; then tag and publish only after the
+   above are complete. Do not publish from this validation host.
