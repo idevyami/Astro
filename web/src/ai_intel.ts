@@ -375,19 +375,19 @@ export const AI_PLAYBOOKS: AiPlaybook[] = [
 ];
 
 export const ASTRO_MCP_TOOLS: McpToolSpec[] = [
-  { name: "list_sketches", category: "WORKSPACE", safety: "SAFE", description: "List all sketch files in the active ASTRO workspace." },
+  { name: "list_sketches", category: "WORKSPACE", safety: "SAFE", description: "List all files in the active ASTRO workspace." },
   { name: "read_sketch", category: "WORKSPACE", safety: "SAFE", description: "Read the full source code of a sketch file." },
-  { name: "replace_sketch", category: "WORKSPACE", safety: "APPROVAL", description: "Patch or replace the active sketch with unified diff review." },
-  { name: "insert_code", category: "WORKSPACE", safety: "SAFE", description: "Insert a C++ snippet or driver block at the editor cursor." },
-  { name: "compile_sketch", category: "BUILD", safety: "SAFE", description: "Compile the active sketch with arduino-cli and return GCC diagnostics." },
-  { name: "flash_board", category: "BUILD", safety: "APPROVAL", description: "Upload compiled firmware binary to the connected MCU over USB." },
-  { name: "install_library", category: "BUILD", safety: "APPROVAL", description: "Install an Arduino/robotics library into the local toolchain." },
-  { name: "usb_doctor", category: "HARDWARE", safety: "SAFE", description: "Probe connected USB-UART bridges, COM ports, and board FQBNs." },
-  { name: "read_serial_tail", category: "HARDWARE", safety: "SAFE", description: "Inspect recent Serial Monitor telemetry and boot panic logs." },
-  { name: "open_pinout", category: "HARDWARE", safety: "SAFE", description: "Switch to 3D Pins Pro Workstation and highlight target pins." },
-  { name: "load_lab_preset", category: "HARDWARE", safety: "SAFE", description: "Load a pre-wired robotics circuit preset inside Circuit Lab." },
-  { name: "add_composer_part", category: "HARDWARE", safety: "SAFE", description: "Add a sensor/driver module to Hardware Stack Composer." },
-  { name: "run_static_linter", category: "ANALYSIS", safety: "SAFE", description: "Run embedded FreeRTOS, WDT, ISR, and pin-safety static checks." },
+  { name: "write_sketch", category: "WORKSPACE", safety: "APPROVAL", description: "Create or update a firmware source file (requires --mcp-allow-write)." },
+  { name: "list_hardware", category: "HARDWARE", safety: "SAFE", description: "List supported boards and currently connected USB serial ports." },
+  { name: "compile_sketch", category: "BUILD", safety: "SAFE", description: "Compile a sketch with arduino-cli and return GCC diagnostics." },
+  { name: "upload_sketch", category: "BUILD", safety: "APPROVAL", description: "Compile and flash firmware to a connected MCU (requires --mcp-allow-upload)." },
+  { name: "list_robotics_libraries", category: "BUILD", safety: "SAFE", description: "Return ASTRO's curated robotics library catalog." },
+  { name: "usb_doctor", category: "HARDWARE", safety: "SAFE", description: "Probe connected USB-UART bridges, COM ports, and boot guidance." },
+  { name: "analyze_crash_log", category: "ANALYSIS", safety: "SAFE", description: "Analyze ESP32/ARM/RP2040/Arduino serial crash logs and backtraces." },
+  { name: "lint_sketch", category: "ANALYSIS", safety: "SAFE", description: "Run embedded FreeRTOS, WDT, ISR, and pin-safety static checks." },
+  { name: "detect_missing_libraries", category: "BUILD", safety: "SAFE", description: "Scan #include headers and identify required arduino-cli libraries." },
+  { name: "pid_autotune_calc", category: "ANALYSIS", safety: "SAFE", description: "Calculate PID gains from ultimate gain/period or relay feedback." },
+  { name: "i2c_pullup_calc", category: "ANALYSIS", safety: "SAFE", description: "Calculate the I2C pull-up resistor window and recommended value." },
 ];
 
 /* ---------- Context Budget & Token Estimator ---------- */
@@ -940,13 +940,24 @@ export type ToolPermissionPolicy = "AUTO" | "ASK" | "BLOCK";
 export const DEFAULT_TOOL_POLICIES: Record<string, ToolPermissionPolicy> = {
   compile_sketch: "AUTO",
   usb_doctor: "AUTO",
+  run_usb_doctor: "AUTO",
+  run_crash_doctor: "AUTO",
   read_serial_tail: "AUTO",
   open_pinout: "AUTO",
+  highlight_pin: "AUTO",
   load_lab_preset: "AUTO",
+  select_board: "AUTO",
+  switch_view: "AUTO",
+  add_composer_part: "AUTO",
   insert_code: "AUTO",
+  inject_i2c_scanner: "ASK",
   replace_sketch: "ASK",
   install_library: "ASK",
+  upload_sketch: "ASK",
   flash_board: "ASK",
+  send_serial: "ASK",
+  set_pid: "ASK",
+  switch_transport: "ASK",
 };
 
 export function resolveToolPolicy(

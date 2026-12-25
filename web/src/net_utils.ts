@@ -14,6 +14,7 @@ export interface BuildResultPayload {
   stdout: string;
   stderr: string;
   duration_ms: number;
+  error_kind?: string;
   memory?: BuildMemoryUsage;
 }
 
@@ -63,12 +64,12 @@ export function computeReconnectDelayMs(
 
 export async function parseBuildResponse(res: ResponseLike): Promise<ParsedBuildResponse> {
   const raw = await res.text().catch(() => "");
-  let parsed: (Partial<BuildResultPayload> & { error?: string }) | null = null;
+  let parsed: (Partial<BuildResultPayload> & { error?: string; message?: string }) | null = null;
   if (raw.trim().length > 0) {
     try {
       const obj = JSON.parse(raw);
       if (obj && typeof obj === "object") {
-        parsed = obj as Partial<BuildResultPayload> & { error?: string };
+        parsed = obj as Partial<BuildResultPayload> & { error?: string; message?: string };
       }
     } catch {
       parsed = null;
@@ -91,6 +92,7 @@ export async function parseBuildResponse(res: ResponseLike): Promise<ParsedBuild
         stdout: typeof parsed?.stdout === "string" ? parsed.stdout : "",
         stderr,
         duration_ms: typeof parsed?.duration_ms === "number" ? parsed.duration_ms : 0,
+        error_kind: parsed?.error_kind,
         memory: parsed?.memory,
       },
     };
@@ -99,6 +101,7 @@ export async function parseBuildResponse(res: ResponseLike): Promise<ParsedBuild
   if (!res.ok) {
     const detail =
       (parsed && typeof parsed.stderr === "string" && parsed.stderr.trim()) ||
+      (parsed && typeof parsed.message === "string" && parsed.message.trim()) ||
       (parsed && typeof parsed.error === "string" && parsed.error.trim()) ||
       raw.trim().slice(0, 300) ||
       `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
@@ -114,6 +117,7 @@ export async function parseBuildResponse(res: ResponseLike): Promise<ParsedBuild
         stdout: typeof parsed?.stdout === "string" ? parsed.stdout : "",
         stderr: detail,
         duration_ms: typeof parsed?.duration_ms === "number" ? parsed.duration_ms : 0,
+        error_kind: parsed?.error_kind,
         memory: parsed?.memory,
       },
     };
@@ -144,6 +148,7 @@ export async function parseBuildResponse(res: ResponseLike): Promise<ParsedBuild
     stdout: typeof parsed.stdout === "string" ? parsed.stdout : "",
     stderr: typeof parsed.stderr === "string" ? parsed.stderr : "",
     duration_ms: typeof parsed.duration_ms === "number" ? parsed.duration_ms : 0,
+    error_kind: typeof parsed.error_kind === "string" ? parsed.error_kind : undefined,
     memory: parsed.memory,
   };
   return {

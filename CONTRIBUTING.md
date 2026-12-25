@@ -7,6 +7,7 @@ Thank you for your interest in contributing to **ASTRO**! Whether you are adding
 - **Rust:** Stable toolchain (Edition 2021) with `rustfmt` and `clippy`.
 - **Node.js:** v20+ or v22+ with `npm`.
 - **Optional:** `arduino-cli` on your `PATH` if testing physical compile/flash workflows.
+- **Optional:** `cargo-audit` / `cargo-deny` for dependency vulnerability checks.
 
 ## Local Development Workflow
 
@@ -14,7 +15,7 @@ Thank you for your interest in contributing to **ASTRO**! Whether you are adding
 ```bash
 cd web
 npm ci
-npm test          # Runs 93 unit tests via Node test runner
+npm test          # Runs 96 unit tests via Node test runner
 npm run build     # Runs tsc --noEmit && vite build
 ```
 
@@ -27,12 +28,12 @@ npm.cmd test; if ($?) { npm.cmd run build }
 ### 2. Rust Backend (repository root)
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
-cargo build --release
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --all-targets --locked
+cargo build --release --locked
 ```
 
-Note: The Rust binary embeds `web/dist` at compile time via `rust-embed`. Always run `npm run build` in `web/` before building the Rust release binary.
+Note: The Rust binary embeds `web/dist` at compile time via `rust-embed`. Always run `npm run build` in `web/` before building the Rust release binary. `Cargo.lock` is no longer ignored and is intended to be committed; use `--locked` for CI-equivalent checks.
 
 ## Architectural Guidelines
 
@@ -42,15 +43,25 @@ Note: The Rust binary embeds `web/dist` at compile time via `rust-embed`. Always
    - ASTRO maintains a strict **zero-emoji UI** across `web/index.html`, `web/src/*.ts`, and `web/src/*.css`. Use crisp inline SVG icons and monospace badges (`OK`, `WARN`, `ERR`) instead of Unicode emojis or dingbats.
    - Follow the shared Obsidian Glass tokens and sticky `.pin3d-topbar` / `.pin3d-kpi-ribbon` workstation patterns in `web/src/addons.css`.
 3. **Hardware Safety First:**
-   - Never auto-execute hardware-mutating actions (`flash_board`, `replace_sketch`, `install_library`) without respecting the Per-Tool Permission Matrix (`AUTO | ASK | BLOCK`).
+   - Never auto-execute hardware-mutating actions (`flash_board`, `replace_sketch`, `install_library`, `upload_sketch`, `send_serial`, `set_pid`, `switch_transport`, `inject_i2c_scanner`) without respecting the Per-Tool Permission Matrix (`AUTO | ASK | BLOCK`) and backend approval grants.
+   - Mutating HTTP endpoints must call `require_approval` with the exact operation, target, and canonical parameters; the frontend must request matching grants through `security_client.ts` (`approvedFetch`).
    - Validate all file paths against directory traversal (`workspace.rs`), sanitize serial/UDP inputs, and bound payload sizes.
-4. **Bundle Discipline:**
+   - Keep MCP mutating/hardware tools opt-in (`--mcp-allow-write`, `--mcp-allow-upload`) and validate every tool argument.
+4. **Security Boundaries:**
+   - Do not log auth tokens, approval tokens, API keys, or secrets.
+   - Keep loopback `Host` validation, `Origin`/`Sec-Fetch-Site` checks, security headers, and WebSocket size caps intact.
+   - Do not weaken existing tests or security checks to make a feature pass; add focused tests instead.
+5. **Bundle Discipline:**
    - Keep Vite production chunks balanced (zero chunk-size warnings at `chunkSizeWarningLimit: 550`).
 
 ## Pull Request Checklist
 
-- [ ] All 93+ frontend tests pass (`npm test`) and TypeScript builds cleanly (`npm run build`).
-- [ ] All 42+ Rust tests pass (`cargo test --all-targets`) with zero Clippy warnings (`cargo clippy --all-targets -- -D warnings`).
+- [ ] All 96 frontend tests pass (`npm test`) and TypeScript builds cleanly (`npm run build`).
+- [ ] All 57 Rust tests pass (`cargo test --all-targets --locked`) with zero Clippy warnings (`cargo clippy --all-targets --locked -- -D warnings`) and clean formatting (`cargo fmt --all -- --check`).
+- [ ] Release build succeeds (`cargo build --release --locked`).
+- [ ] Dependency audit passes (`cargo audit` locally or the CI `security-audit` job) and `npm audit` reports no vulnerabilities.
 - [ ] Zero emojis added to UI source files.
-- [ ] New features include unit tests in `web/tests/astro_core.test.ts` or `tests/integration_tests.rs`.
-- [ ] Relevant documentation (`README.md`, `CHANGELOG.md`) updated if user-facing behavior changed.
+- [ ] New features include unit tests in `web/tests/astro_core.test.ts` or `tests/integration_tests.rs` (and unit tests in `src/*.rs` where appropriate).
+- [ ] New mutating endpoints or MCP tools have approval/policy enforcement and tests.
+- [ ] Relevant documentation (`README.md`, `SECURITY.md`, `CHANGELOG.md`, `HARDWARE_VALIDATION.md`, `DEPLOYMENT_SECURITY.md`, `RELEASE_CHECKLIST.md`) updated if user-facing behavior changed.
+- [ ] Hardware-dependent changes are validated on real boards or explicitly marked NOT RUN in `HARDWARE_VALIDATION.md`.

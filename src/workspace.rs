@@ -1,6 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Maximum size of a single workspace file read or written through ASTRO.
+pub const MAX_WORKSPACE_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_WALK_DEPTH: usize = 32;
+const MAX_WALK_ENTRIES: usize = 10_000;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileEntry {
@@ -10,16 +19,49 @@ pub struct FileEntry {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceError {
+    InvalidPath(&'static str),
+    NotFound(String),
+    IsDirectory(String),
+    TooLarge(String),
+    Io(String),
+}
+
+impl WorkspaceError {
+    pub fn is_invalid_path(&self) -> bool {
+        matches!(self, Self::InvalidPath(_))
+    }
+}
+
+impl std::fmt::Display for WorkspaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPath(msg) => f.write_str(msg),
+            Self::NotFound(msg) | Self::IsDirectory(msg) | Self::TooLarge(msg) | Self::Io(msg) => {
+                f.write_str(msg)
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceError {}
+
 /// Manages robotics firmware files safely within the active workspace directory.
 #[derive(Debug, Clone)]
 pub struct WorkspaceManager {
     root: PathBuf,
+    canonical_root: PathBuf,
 }
 
 impl WorkspaceManager {
     pub fn new(root: PathBuf) -> Self {
         let _ = fs::create_dir_all(&root);
-        let mgr = Self { root };
+        let canonical_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let mgr = Self {
+            root,
+            canonical_root,
+        };
         mgr.seed_starter_sketches_if_empty();
         mgr
     }
@@ -29,45 +71,57 @@ impl WorkspaceManager {
     }
 
     /// Safely resolves a relative path inside the workspace, blocking traversal, absolute paths,
-    /// control characters, Windows reserved device names, NTFS ADS colons, and symlink escapes.
-    pub fn resolve_safe(&self, rel: &str) -> Result<PathBuf, &'static str> {
+    /// control characters, Windows reserved device names, NTFS ADS colons, hidden components,
+    /// and symlink/reparse-point escapes.
+    pub fn resolve_safe(&self, rel: &str) -> Result<PathBuf, WorkspaceError> {
         let trimmed = rel.trim();
         if trimmed.is_empty() {
-            return Err("empty file path");
+            return Err(WorkspaceError::InvalidPath("empty file path"));
         }
         if trimmed.chars().any(|c| c == '\0' || (c as u32) < 0x20) {
-            return Err("control character in file path");
+            return Err(WorkspaceError::InvalidPath(
+                "control character in file path",
+            ));
         }
         if trimmed.starts_with('/') || trimmed.starts_with('\\') || Path::new(trimmed).is_absolute()
         {
-            return Err("absolute paths are not allowed");
+            return Err(WorkspaceError::InvalidPath(
+                "absolute paths are not allowed",
+            ));
         }
         if trimmed.ends_with('/') || trimmed.ends_with('\\') {
-            return Err("path cannot end with a directory separator");
+            return Err(WorkspaceError::InvalidPath(
+                "path cannot end with a directory separator",
+            ));
         }
 
         let mut normalized = PathBuf::new();
         for raw_seg in trimmed.split(['/', '\\']) {
             if raw_seg.is_empty() {
-                return Err("empty path segment");
+                return Err(WorkspaceError::InvalidPath("empty path segment"));
             }
             if raw_seg == "." || raw_seg == ".." {
-                return Err("invalid path component");
+                return Err(WorkspaceError::InvalidPath("invalid path component"));
+            }
+            if raw_seg.starts_with('.') {
+                return Err(WorkspaceError::InvalidPath(
+                    "hidden path components are not allowed",
+                ));
             }
             if raw_seg.ends_with('.') || raw_seg.ends_with(' ') {
-                return Err("path component cannot end with dot or space");
+                return Err(WorkspaceError::InvalidPath(
+                    "path component cannot end with dot or space",
+                ));
             }
             if raw_seg
                 .chars()
                 .any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
             {
-                return Err("invalid character in path component");
+                return Err(WorkspaceError::InvalidPath(
+                    "invalid character in path component",
+                ));
             }
-            let stem = raw_seg
-                .split('.')
-                .next()
-                .unwrap_or("")
-                .to_ascii_uppercase();
+            let stem = raw_seg.split('.').next().unwrap_or("").to_ascii_uppercase();
             if matches!(
                 stem.as_str(),
                 "CON"
@@ -93,7 +147,7 @@ impl WorkspaceManager {
                     | "LPT8"
                     | "LPT9"
             ) {
-                return Err("reserved device name in path");
+                return Err(WorkspaceError::InvalidPath("reserved device name in path"));
             }
             normalized.push(raw_seg);
         }
@@ -101,23 +155,42 @@ impl WorkspaceManager {
         for comp in normalized.components() {
             match comp {
                 Component::Normal(_) => {}
-                _ => return Err("invalid path component"),
+                _ => return Err(WorkspaceError::InvalidPath("invalid path component")),
             }
         }
 
         let full = self.root.join(&normalized);
+
+        // Reject symlinks / reparse points anywhere along the existing prefix of the path.
+        let mut probe = self.root.clone();
+        for comp in normalized.components() {
+            probe.push(comp);
+            match fs::symlink_metadata(&probe) {
+                Ok(meta) => {
+                    if is_symlink_or_reparse(&meta) {
+                        return Err(WorkspaceError::InvalidPath(
+                            "symlinks are not allowed in workspace paths",
+                        ));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => {}
+            }
+        }
+
+        // Defense in depth: canonicalize the nearest existing ancestor and verify containment.
         if let Ok(canon_root) = fs::canonicalize(&self.root) {
-            let mut probe = full.as_path();
-            while !probe.exists() {
-                let Some(parent) = probe.parent() else {
+            let mut ancestor = full.as_path();
+            while !ancestor.exists() {
+                let Some(parent) = ancestor.parent() else {
                     break;
                 };
-                probe = parent;
+                ancestor = parent;
             }
-            if probe.exists() {
-                if let Ok(canon_probe) = fs::canonicalize(probe) {
-                    if !canon_probe.starts_with(&canon_root) {
-                        return Err("path escapes workspace root");
+            if ancestor.exists() {
+                if let Ok(canon_ancestor) = fs::canonicalize(ancestor) {
+                    if !canon_ancestor.starts_with(&canon_root) {
+                        return Err(WorkspaceError::InvalidPath("path escapes workspace root"));
                     }
                 }
             }
@@ -128,19 +201,31 @@ impl WorkspaceManager {
 
     pub fn list_files(&self) -> Vec<FileEntry> {
         let mut out = Vec::new();
-        self.walk(&self.root, "", &mut out);
+        self.walk(&self.root, "", 0, &mut out);
         out.sort_by(|a, b| a.path.cmp(&b.path));
         out
     }
 
-    fn walk(&self, dir: &Path, prefix: &str, out: &mut Vec<FileEntry>) {
+    fn walk(&self, dir: &Path, prefix: &str, depth: usize, out: &mut Vec<FileEntry>) {
+        if depth > MAX_WALK_DEPTH || out.len() >= MAX_WALK_ENTRIES {
+            return;
+        }
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
+            if out.len() >= MAX_WALK_ENTRIES {
+                return;
+            }
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with('.') || name == "target" || name == "node_modules" {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if is_symlink_or_reparse(&meta) {
                 continue;
             }
             let rel = if prefix.is_empty() {
@@ -148,9 +233,8 @@ impl WorkspaceManager {
             } else {
                 format!("{}/{}", prefix, name)
             };
-            let meta = entry.metadata().ok();
-            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let is_dir = meta.is_dir();
+            let size = meta.len();
 
             out.push(FileEntry {
                 path: rel.clone(),
@@ -160,45 +244,137 @@ impl WorkspaceManager {
             });
 
             if is_dir {
-                self.walk(&path, &rel, out);
+                self.walk(&path, &rel, depth + 1, out);
             }
         }
     }
 
-    pub fn read_file(&self, rel: &str) -> Result<String, String> {
-        let full = self.resolve_safe(rel).map_err(|e| e.to_string())?;
-        if full.is_dir() {
-            return Err(format!("Cannot read directory '{}' as a file", rel));
+    pub fn read_file(&self, rel: &str) -> Result<String, WorkspaceError> {
+        let full = self.resolve_safe(rel)?;
+        let meta = fs::metadata(&full).map_err(|e| map_io_error(rel, e))?;
+        if meta.is_dir() {
+            return Err(WorkspaceError::IsDirectory(format!(
+                "Cannot read directory '{}' as a file",
+                rel
+            )));
         }
-        fs::read_to_string(&full).map_err(|e| format!("Failed to read {}: {}", rel, e))
+        if meta.len() > MAX_WORKSPACE_FILE_BYTES as u64 {
+            return Err(WorkspaceError::TooLarge(format!(
+                "File '{}' exceeds the {} byte read limit",
+                rel, MAX_WORKSPACE_FILE_BYTES
+            )));
+        }
+        fs::read_to_string(&full).map_err(|e| map_io_error(rel, e))
     }
 
-    pub fn write_file(&self, rel: &str, content: &str) -> Result<(), String> {
-        let full = self.resolve_safe(rel).map_err(|e| e.to_string())?;
-        if full.is_dir() {
-            return Err(format!("Cannot overwrite directory '{}' with a file", rel));
+    /// Atomically writes a workspace file: content is written to a temporary file in the
+    /// same directory, flushed/synchronized, and renamed over the target. If any step fails,
+    /// the original target file is preserved and the temporary file is removed.
+    pub fn write_file(&self, rel: &str, content: &str) -> Result<(), WorkspaceError> {
+        if content.len() > MAX_WORKSPACE_FILE_BYTES {
+            return Err(WorkspaceError::TooLarge(format!(
+                "Content for '{}' exceeds the {} byte write limit",
+                rel, MAX_WORKSPACE_FILE_BYTES
+            )));
         }
-        if let Some(parent) = full.parent() {
-            if parent.is_file() {
-                return Err(format!("Parent path for '{}' is a file, not a directory", rel));
+        let full = self.resolve_safe(rel)?;
+        if full.is_dir() {
+            return Err(WorkspaceError::IsDirectory(format!(
+                "Cannot overwrite directory '{}' with a file",
+                rel
+            )));
+        }
+        let Some(parent) = full.parent() else {
+            return Err(WorkspaceError::InvalidPath("invalid target path"));
+        };
+        if parent.is_file() {
+            return Err(WorkspaceError::InvalidPath(
+                "parent path is a file, not a directory",
+            ));
+        }
+        fs::create_dir_all(parent).map_err(|e| map_io_error(rel, e))?;
+
+        // Re-verify the parent directory is still inside the workspace after creation.
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            if !canon_parent.starts_with(&self.canonical_root) {
+                return Err(WorkspaceError::InvalidPath("path escapes workspace root"));
             }
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::write(&full, content).map_err(|e| format!("Failed to write {}: {}", rel, e))
+
+        let file_name = full
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(WorkspaceError::InvalidPath("invalid target file name"))?;
+        let mut last_err = None;
+        for _ in 0..8 {
+            let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp_name = format!(".{}.astro-tmp-{}-{}", file_name, std::process::id(), seq);
+            let tmp_path = parent.join(tmp_name);
+            let mut file = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+            {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_err = Some(e);
+                    continue;
+                }
+                Err(e) => return Err(map_io_error(rel, e)),
+            };
+
+            let write_result = file
+                .write_all(content.as_bytes())
+                .and_then(|_| file.sync_all());
+            drop(file);
+            if let Err(e) = write_result {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(map_io_error(rel, e));
+            }
+
+            match fs::rename(&tmp_path, &full) {
+                Ok(()) => {
+                    sync_parent_dir(parent);
+                    return Ok(());
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(map_io_error(rel, e));
+                }
+            }
+        }
+        Err(map_io_error(
+            rel,
+            last_err.unwrap_or_else(|| std::io::Error::other("could not allocate temp file")),
+        ))
     }
 
-    pub fn delete_file(&self, rel: &str) -> Result<(), String> {
-        let full = self.resolve_safe(rel).map_err(|e| e.to_string())?;
-        if full == self.root {
-            return Err("Cannot delete workspace root".to_string());
+    pub fn delete_file(&self, rel: &str) -> Result<(), WorkspaceError> {
+        let full = self.resolve_safe(rel)?;
+        if let Ok(canon_full) = fs::canonicalize(&full) {
+            if canon_full == self.canonical_root {
+                return Err(WorkspaceError::InvalidPath("Cannot delete workspace root"));
+            }
         }
-        if !full.exists() {
-            return Err(format!("Path '{}' does not exist", rel));
+        let meta = match fs::symlink_metadata(&full) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(WorkspaceError::NotFound(format!(
+                    "Path '{}' does not exist",
+                    rel
+                )));
+            }
+            Err(e) => return Err(map_io_error(rel, e)),
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(WorkspaceError::InvalidPath(
+                "symlinks are not allowed in workspace paths",
+            ));
         }
-        if full.is_dir() {
-            fs::remove_dir_all(&full).map_err(|e| e.to_string())
+        if meta.is_dir() {
+            fs::remove_dir_all(&full).map_err(|e| map_io_error(rel, e))
         } else {
-            fs::remove_file(&full).map_err(|e| e.to_string())
+            fs::remove_file(&full).map_err(|e| map_io_error(rel, e))
         }
     }
 
@@ -215,10 +391,44 @@ impl WorkspaceManager {
             SKETCH_BLDC_PID,
         );
         let _ = self.write_file("esp32_imu_3d/esp32_imu_3d.ino", SKETCH_ESP32_IMU);
-        let _ = self.write_file(
-            "diff_drive_robot/diff_drive_robot.ino",
-            SKETCH_DIFF_DRIVE,
-        );
+        let _ = self.write_file("diff_drive_robot/diff_drive_robot.ino", SKETCH_DIFF_DRIVE);
+    }
+}
+
+fn map_io_error(rel: &str, err: std::io::Error) -> WorkspaceError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => {
+            WorkspaceError::NotFound(format!("Path '{}' does not exist", rel))
+        }
+        _ => WorkspaceError::Io(format!("Filesystem error for '{}': {}", rel, err)),
+    }
+}
+
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn sync_parent_dir(parent: &Path) {
+    #[cfg(unix)]
+    {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
     }
 }
 

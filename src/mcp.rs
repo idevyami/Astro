@@ -1,5 +1,5 @@
-use std::path::PathBuf;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::ingest::list_serial_ports;
@@ -7,11 +7,22 @@ use crate::toolchain::{
     compile_sketch, curated_robotics_libraries, supported_boards, upload_sketch, validate_fqbn,
     validate_serial_port,
 };
-use crate::workspace::WorkspaceManager;
+use crate::workspace::{WorkspaceManager, MAX_WORKSPACE_FILE_BYTES};
+
+const MAX_MCP_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CRASH_LOG_BYTES: usize = 2 * 1024 * 1024;
+
+/// Explicit authorization policy for the stdio MCP server. Mutating and hardware
+/// tools are denied unless the user opts in at launch with the corresponding flag.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct McpPolicy {
+    pub allow_write: bool,
+    pub allow_upload: bool,
+}
 
 /// Runs ASTRO as a standard Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
 /// Compatible with Antigravity, Cursor, Claude Desktop, and any MCP client.
-pub async fn run_mcp_stdio(workspace_path: PathBuf) {
+pub async fn run_mcp_stdio(workspace_path: PathBuf, policy: McpPolicy) {
     let ws = WorkspaceManager::new(workspace_path);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
@@ -19,6 +30,16 @@ pub async fn run_mcp_stdio(workspace_path: PathBuf) {
     while let Ok(Some(line)) = lines.next_line().await {
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            continue;
+        }
+        if line.len() > MAX_MCP_LINE_BYTES {
+            let err_resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32600, "message": "Request exceeds maximum size of 4 MiB." }
+            });
+            let _ = stdout.write_all(format!("{}\n", err_resp).as_bytes()).await;
+            let _ = stdout.flush().await;
             continue;
         }
         let req = match serde_json::from_str::<Value>(trimmed) {
@@ -35,15 +56,25 @@ pub async fn run_mcp_stdio(workspace_path: PathBuf) {
             }
         };
 
-        if let Some(resp) = handle_mcp_request(&ws, &req).await {
+        if let Some(resp) = handle_mcp_request_with_policy(&ws, &req, policy).await {
             let _ = stdout.write_all(format!("{}\n", resp).as_bytes()).await;
             let _ = stdout.flush().await;
         }
     }
 }
 
-/// Processes a single MCP JSON-RPC 2.0 request/notification and returns an optional JSON response.
+/// Processes a single MCP JSON-RPC 2.0 request/notification with the default read-only
+/// policy for mutating/hardware tools.
 pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Value> {
+    handle_mcp_request_with_policy(ws, req, McpPolicy::default()).await
+}
+
+/// Processes a single MCP JSON-RPC 2.0 request/notification and returns an optional JSON response.
+pub async fn handle_mcp_request_with_policy(
+    ws: &WorkspaceManager,
+    req: &Value,
+    policy: McpPolicy,
+) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(Value::Null);
@@ -92,7 +123,7 @@ pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Va
                     },
                     {
                         "name": "write_sketch",
-                        "description": "Create or update a firmware file (.ino/.h/.cpp) in the ASTRO workspace.",
+                        "description": "Create or update a firmware source file (.ino/.h/.hpp/.cpp/.c/.cc/.cxx/.S) in the ASTRO workspace. Requires the MCP server to be started with --mcp-allow-write.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -104,7 +135,7 @@ pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Va
                     },
                     {
                         "name": "list_hardware",
-                        "description": "List supported robotics boards (ESP32, ESP32-S3, Uno, Teensy 4.1) and currently connected USB serial ports.",
+                        "description": "List supported robotics boards (ESP32, ESP32-S3, Teensy 4.1, RP2040 Pico, STM32 Blue Pill, Uno, Nano, Mega) and currently connected USB serial ports.",
                         "inputSchema": { "type": "object", "properties": {} }
                     },
                     {
@@ -121,7 +152,7 @@ pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Va
                     },
                     {
                         "name": "upload_sketch",
-                        "description": "Compile and flash a sketch to a connected USB-Serial board via arduino-cli.",
+                        "description": "Compile and flash a sketch to a connected USB-Serial board via arduino-cli. Requires the MCP server to be started with --mcp-allow-upload.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -156,7 +187,7 @@ pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Va
                     },
                     {
                         "name": "lint_sketch",
-                        "description": "Run ASTRO static embedded safety & real-time linter on a sketch file (detects delay() in loop, String heap fragmentation, ESP32 strapping/input-only/ADC2 pins, AVR UART0 conflicts, missing IRAM_ATTR).",
+                        "description": "Run ASTRO static embedded safety & real-time linter on a sketch file (detects delay() in loop, String heap fragmentation, ESP32 input-only/flash pins, ESP32 Core v3 LEDC deprecation, blocking Wi-Fi loops, AVR UART0 conflicts, missing IRAM_ATTR).",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -179,7 +210,7 @@ pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Va
                     },
                     {
                         "name": "pid_autotune_calc",
-                        "description": "Calculate optimal PID gains (Kp, Ki, Kd) using Astrom-Hagglund relay feedback (relay_amplitude, oscillation_amplitude, ultimate_period_s) or direct ultimate gain/period (ku, tu) for tyreus_luyben, ziegler_nichols, or pessen_integral profiles.",
+                        "description": "Calculate optimal PID gains (Kp, Ki, Kd) from ultimate period tu and either ultimate gain ku or Astrom-Hagglund relay feedback (relay_amplitude, oscillation_amplitude) for tyreus_luyben (default), ziegler_nichols (aliases zn/fast), or pessen_integral (alias pessen) profiles.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -187,7 +218,7 @@ pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Va
                                 "tu": { "type": "number", "description": "Ultimate oscillation period Tu in seconds" },
                                 "relay_amplitude": { "type": "number", "description": "Relay output step amplitude d" },
                                 "oscillation_amplitude": { "type": "number", "description": "Measured peak oscillation amplitude a (half peak-to-peak)" },
-                                "profile": { "type": "string", "description": "tyreus_luyben (default, low overshoot), ziegler_nichols, or pessen_integral" }
+                                "profile": { "type": "string", "description": "tyreus_luyben (default, low overshoot), ziegler_nichols (aliases zn/fast), or pessen_integral (alias pessen)" }
                             },
                             "required": ["tu"]
                         }
@@ -211,7 +242,18 @@ pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Va
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let (text, is_error) = dispatch_tool(ws, name, &args).await;
+            if !args.is_object() {
+                let mut result = json!({
+                    "content": [{ "type": "text", "text": "Error: 'arguments' must be a JSON object." }]
+                });
+                result["isError"] = json!(true);
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap_or(Value::Null),
+                    "result": result
+                }));
+            }
+            let (text, is_error) = dispatch_tool(ws, name, &args, policy).await;
             let mut result = json!({
                 "content": [{ "type": "text", "text": text }]
             });
@@ -234,7 +276,12 @@ pub async fn handle_mcp_request(ws: &WorkspaceManager, req: &Value) -> Option<Va
     }
 }
 
-async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (String, bool) {
+async fn dispatch_tool(
+    ws: &WorkspaceManager,
+    name: &str,
+    args: &Value,
+    policy: McpPolicy,
+) -> (String, bool) {
     match name {
         "list_sketches" => (
             serde_json::to_string_pretty(&ws.list_files()).unwrap_or_default(),
@@ -242,6 +289,9 @@ async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (Stri
         ),
         "read_sketch" => {
             let path = args["path"].as_str().unwrap_or("");
+            if path.trim().is_empty() {
+                return ("Error: 'path' parameter is required.".to_string(), true);
+            }
             match ws.read_file(path) {
                 Ok(content) => (content, false),
                 Err(e) => (format!("Error: {}", e), true),
@@ -259,6 +309,31 @@ async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (Stri
                     true,
                 );
             };
+            if content.len() > MAX_WORKSPACE_FILE_BYTES {
+                return (
+                    format!(
+                        "Error: content exceeds the {} byte write limit.",
+                        MAX_WORKSPACE_FILE_BYTES
+                    ),
+                    true,
+                );
+            }
+            let lower = path.trim().to_ascii_lowercase();
+            let allowed_ext = [".ino", ".h", ".hpp", ".cpp", ".c", ".cc", ".cxx", ".s"];
+            if !allowed_ext.iter().any(|ext| lower.ends_with(ext)) {
+                return (
+                    "Error: write_sketch only allows firmware source files (.ino, .h, .hpp, .cpp, .c, .cc, .cxx, .S)."
+                        .to_string(),
+                    true,
+                );
+            }
+            if !policy.allow_write {
+                return (
+                    "Error: write_sketch is disabled. Start the MCP server with --mcp-allow-write to authorize workspace writes."
+                        .to_string(),
+                    true,
+                );
+            }
             match ws.write_file(path, content) {
                 Ok(()) => (format!("Saved {}", path), false),
                 Err(e) => (format!("Error: {}", e), true),
@@ -285,15 +360,29 @@ async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (Stri
             };
             let full = match ws.resolve_safe(file_path) {
                 Ok(p) => p,
-                Err(e) => return (format!("Error: invalid file_path '{}': {}", file_path, e), true),
+                Err(e) => {
+                    return (
+                        format!("Error: invalid file_path '{}': {}", file_path, e),
+                        true,
+                    )
+                }
             };
+            if !full.is_file() {
+                return (
+                    format!("Error: sketch file '{}' does not exist.", file_path),
+                    true,
+                );
+            }
             let dir = full
                 .parent()
                 .map(|d| d.to_path_buf())
                 .unwrap_or_else(|| ws.root().to_path_buf());
             let res = compile_sketch(&dir, fqbn).await;
             let is_err = !res.success;
-            (serde_json::to_string_pretty(&res).unwrap_or_default(), is_err)
+            (
+                serde_json::to_string_pretty(&res).unwrap_or_default(),
+                is_err,
+            )
         }
         "upload_sketch" => {
             let file_path = args["file_path"].as_str().unwrap_or("");
@@ -312,15 +401,36 @@ async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (Stri
             };
             let full = match ws.resolve_safe(file_path) {
                 Ok(p) => p,
-                Err(e) => return (format!("Error: invalid file_path '{}': {}", file_path, e), true),
+                Err(e) => {
+                    return (
+                        format!("Error: invalid file_path '{}': {}", file_path, e),
+                        true,
+                    )
+                }
             };
+            if !full.is_file() {
+                return (
+                    format!("Error: sketch file '{}' does not exist.", file_path),
+                    true,
+                );
+            }
+            if !policy.allow_upload {
+                return (
+                    "Error: upload_sketch is disabled. Start the MCP server with --mcp-allow-upload to authorize firmware flashing."
+                        .to_string(),
+                    true,
+                );
+            }
             let dir = full
                 .parent()
                 .map(|d| d.to_path_buf())
                 .unwrap_or_else(|| ws.root().to_path_buf());
             let res = upload_sketch(&dir, fqbn, port).await;
             let is_err = !res.success;
-            (serde_json::to_string_pretty(&res).unwrap_or_default(), is_err)
+            (
+                serde_json::to_string_pretty(&res).unwrap_or_default(),
+                is_err,
+            )
         }
         "list_robotics_libraries" => (
             serde_json::to_string_pretty(&curated_robotics_libraries()).unwrap_or_default(),
@@ -331,18 +441,57 @@ async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (Stri
             false,
         ),
         "analyze_crash_log" => {
-            let log = args["serial_log"].as_str().unwrap_or("");
-            let elf = args["file_path"].as_str().and_then(|fp| {
-                ws.resolve_safe(fp)
-                    .ok()
-                    .and_then(|p| p.parent().and_then(crate::toolchain::find_sketch_elf))
-            });
+            let Some(log) = args.get("serial_log").and_then(|v| v.as_str()) else {
+                return (
+                    "Error: 'serial_log' string parameter is required.".to_string(),
+                    true,
+                );
+            };
+            if log.len() > MAX_CRASH_LOG_BYTES {
+                return (
+                    format!(
+                        "Error: serial_log exceeds the {} byte limit.",
+                        MAX_CRASH_LOG_BYTES
+                    ),
+                    true,
+                );
+            }
+            let elf = match args.get("file_path").and_then(|v| v.as_str()) {
+                Some(fp) if !fp.trim().is_empty() => match ws.resolve_safe(fp) {
+                    Ok(p) => p.parent().and_then(crate::toolchain::find_sketch_elf),
+                    Err(e) => return (format!("Error: invalid file_path '{}': {}", fp, e), true),
+                },
+                _ => None,
+            };
             let report = crate::diagnostics::analyze_serial_log(log, elf.as_deref()).await;
-            (serde_json::to_string_pretty(&report).unwrap_or_default(), false)
+            (
+                serde_json::to_string_pretty(&report).unwrap_or_default(),
+                false,
+            )
         }
         "lint_sketch" => {
             let path = args["path"].as_str().unwrap_or("");
-            let board_id = args["board_id"].as_str().unwrap_or("esp32").to_ascii_lowercase();
+            if path.trim().is_empty() {
+                return ("Error: 'path' parameter is required.".to_string(), true);
+            }
+            let board_id = args["board_id"]
+                .as_str()
+                .unwrap_or("esp32")
+                .trim()
+                .to_ascii_lowercase();
+            let allowed_boards = [
+                "esp32", "esp32s3", "uno", "nano", "mega", "teensy41", "pico", "stm32",
+            ];
+            if !allowed_boards.contains(&board_id.as_str()) {
+                return (
+                    format!(
+                        "Error: unknown board_id '{}'. Expected one of: {}.",
+                        board_id,
+                        allowed_boards.join(", ")
+                    ),
+                    true,
+                );
+            }
             let code = match ws.read_file(path) {
                 Ok(c) => c,
                 Err(e) => return (format!("Error: {}", e), true),
@@ -361,6 +510,9 @@ async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (Stri
         }
         "detect_missing_libraries" => {
             let path = args["path"].as_str().unwrap_or("");
+            if path.trim().is_empty() {
+                return ("Error: 'path' parameter is required.".to_string(), true);
+            }
             let code = match ws.read_file(path) {
                 Ok(c) => c,
                 Err(e) => return (format!("Error: {}", e), true),
@@ -386,22 +538,63 @@ async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (Stri
             )
         }
         "pid_autotune_calc" => {
-            let tu = args["tu"].as_f64().unwrap_or(0.0) as f32;
+            let Some(tu) = args.get("tu").and_then(|v| v.as_f64()) else {
+                return (
+                    "Error: 'tu' (ultimate period in seconds) is required.".to_string(),
+                    true,
+                );
+            };
+            let tu = tu as f32;
             if !tu.is_finite() || tu <= 0.0 {
-                return ("Error: 'tu' (ultimate period in seconds) must be a positive number.".to_string(), true);
+                return (
+                    "Error: 'tu' (ultimate period in seconds) must be a positive number."
+                        .to_string(),
+                    true,
+                );
             }
-            let ku = if let Some(k) = args["ku"].as_f64() {
-                k as f32
+            let ku = if let Some(k) = args.get("ku").and_then(|v| v.as_f64()) {
+                let k = k as f32;
+                if !k.is_finite() || k <= 0.0 {
+                    return ("Error: 'ku' must be a positive number.".to_string(), true);
+                }
+                k
             } else {
-                let d = args["relay_amplitude"].as_f64().unwrap_or(0.0) as f32;
-                let a = args["oscillation_amplitude"].as_f64().unwrap_or(0.0) as f32;
-                if d <= 0.0 || a <= 0.0 {
-                    return ("Error: provide either 'ku' or both positive 'relay_amplitude' and 'oscillation_amplitude'.".to_string(), true);
+                let d = args
+                    .get("relay_amplitude")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                let a = args
+                    .get("oscillation_amplitude")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                if !d.is_finite() || !a.is_finite() || d <= 0.0 || a <= 0.0 {
+                    return ("Error: provide either positive 'ku' or both positive 'relay_amplitude' and 'oscillation_amplitude'.".to_string(), true);
                 }
                 (4.0 * d) / (std::f32::consts::PI * a)
             };
-            let profile = args["profile"].as_str().unwrap_or("tyreus_luyben");
-            let (kp, ki, kd) = crate::simulator::compute_pid_from_ultimate(ku, tu, profile);
+            let profile = args["profile"]
+                .as_str()
+                .unwrap_or("tyreus_luyben")
+                .trim()
+                .to_ascii_lowercase();
+            let allowed_profiles = [
+                "tyreus_luyben",
+                "ziegler_nichols",
+                "zn",
+                "fast",
+                "pessen",
+                "pessen_integral",
+            ];
+            if !allowed_profiles.contains(&profile.as_str()) {
+                return (
+                    format!(
+                        "Error: unknown profile '{}'. Expected tyreus_luyben, ziegler_nichols, or pessen_integral.",
+                        profile
+                    ),
+                    true,
+                );
+            }
+            let (kp, ki, kd) = crate::simulator::compute_pid_from_ultimate(ku, tu, &profile);
             (
                 serde_json::to_string_pretty(&json!({
                     "profile": profile,
@@ -417,10 +610,47 @@ async fn dispatch_tool(ws: &WorkspaceManager, name: &str, args: &Value) -> (Stri
             )
         }
         "i2c_pullup_calc" => {
-            let vdd = (args["vdd_v"].as_f64().unwrap_or(3.3)).clamp(1.8, 5.5);
-            let clk = (args["clock_khz"].as_f64().unwrap_or(400.0)).clamp(10.0, 1000.0);
-            let cap = (args["bus_cap_pf"].as_f64().unwrap_or(100.0)).clamp(10.0, 2000.0);
-            let tr_ns = if clk > 500.0 { 120.0 } else if clk > 150.0 { 300.0 } else { 1000.0 };
+            let Some(vdd) = args.get("vdd_v").and_then(|v| v.as_f64()) else {
+                return (
+                    "Error: 'vdd_v' (bus voltage) is required.".to_string(),
+                    true,
+                );
+            };
+            let Some(clk) = args.get("clock_khz").and_then(|v| v.as_f64()) else {
+                return (
+                    "Error: 'clock_khz' (I2C clock frequency) is required.".to_string(),
+                    true,
+                );
+            };
+            let cap = args
+                .get("bus_cap_pf")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(100.0);
+            if !vdd.is_finite() || !(1.8..=5.5).contains(&vdd) {
+                return (
+                    "Error: 'vdd_v' must be between 1.8 and 5.5 volts.".to_string(),
+                    true,
+                );
+            }
+            if !clk.is_finite() || !(10.0..=1000.0).contains(&clk) {
+                return (
+                    "Error: 'clock_khz' must be between 10 and 1000 kHz.".to_string(),
+                    true,
+                );
+            }
+            if !cap.is_finite() || !(10.0..=2000.0).contains(&cap) {
+                return (
+                    "Error: 'bus_cap_pf' must be between 10 and 2000 pF.".to_string(),
+                    true,
+                );
+            }
+            let tr_ns = if clk > 500.0 {
+                120.0
+            } else if clk > 150.0 {
+                300.0
+            } else {
+                1000.0
+            };
             let iol = if clk > 500.0 { 0.020 } else { 0.003 };
             let rp_min = ((vdd - 0.4) / iol).round();
             let rp_max = ((tr_ns * 1e-9) / (0.8473 * cap * 1e-12)).round();
@@ -494,7 +724,13 @@ fn run_static_sketch_lint(code: &str, board_id: &str) -> Vec<Value> {
                 "message": "ESP32 ISR attached without IRAM_ATTR will trigger Guru Meditation Cache Disabled Panic during flash writes."
             }));
         }
-        if is_esp32 && (line.contains("pinMode(34") || line.contains("pinMode(35") || line.contains("pinMode(36") || line.contains("pinMode(39")) && line.contains("OUTPUT") {
+        if is_esp32
+            && (line.contains("pinMode(34")
+                || line.contains("pinMode(35")
+                || line.contains("pinMode(36")
+                || line.contains("pinMode(39"))
+            && line.contains("OUTPUT")
+        {
             issues.push(json!({
                 "line": line_no,
                 "severity": "error",
@@ -502,7 +738,12 @@ fn run_static_sketch_lint(code: &str, board_id: &str) -> Vec<Value> {
                 "message": "ESP32 GPIO 34–39 are strictly INPUT-ONLY and have no output driver or internal pull-ups."
             }));
         }
-        if board_id == "esp32" && ["(6,", "(7,", "(8,", "(9,", "(10,", "(11,"].iter().any(|p| line.contains(p)) && (line.contains("pinMode") || line.contains("digitalWrite")) {
+        if board_id == "esp32"
+            && ["(6,", "(7,", "(8,", "(9,", "(10,", "(11,"]
+                .iter()
+                .any(|p| line.contains(p))
+            && (line.contains("pinMode") || line.contains("digitalWrite"))
+        {
             issues.push(json!({
                 "line": line_no,
                 "severity": "error",
@@ -518,7 +759,9 @@ fn run_static_sketch_lint(code: &str, board_id: &str) -> Vec<Value> {
                 "message": "ledcSetup/ledcAttachPin were removed in Arduino-ESP32 Core v3.x. Migrate to ledcAttach(pin, freq, res) and ledcWrite(pin, duty)."
             }));
         }
-        if line.contains("while (WiFi.status() != WL_CONNECTED)") || line.contains("while(WiFi.status() != WL_CONNECTED)") {
+        if line.contains("while (WiFi.status() != WL_CONNECTED)")
+            || line.contains("while(WiFi.status() != WL_CONNECTED)")
+        {
             issues.push(json!({
                 "line": line_no,
                 "severity": "error",
@@ -526,7 +769,12 @@ fn run_static_sketch_lint(code: &str, board_id: &str) -> Vec<Value> {
                 "message": "Infinite blocking Wi-Fi loop freezes relays/sensors on router outage. Add a bounded timeout and non-blocking reconnect."
             }));
         }
-        if is_avr && (line.contains("pinMode(0") || line.contains("pinMode(1") || line.contains("digitalWrite(0") || line.contains("digitalWrite(1")) {
+        if is_avr
+            && (line.contains("pinMode(0")
+                || line.contains("pinMode(1")
+                || line.contains("digitalWrite(0")
+                || line.contains("digitalWrite(1"))
+        {
             issues.push(json!({
                 "line": line_no,
                 "severity": "warn",

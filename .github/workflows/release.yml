@@ -25,6 +25,7 @@ jobs:
             bin: astro
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
@@ -45,22 +46,38 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Check Rust Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test & Build Release Binary
         run: |
-          cargo test --all-targets
-          cargo build --release
+          cargo test --all-targets --locked
+          cargo build --release --locked
 
       - name: Package Binary (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           Compress-Archive -Path "target/release/${{ matrix.bin }}", "README.md", "LICENSE" -DestinationPath "${{ matrix.artifact }}.zip"
+          $hash = (Get-FileHash "${{ matrix.artifact }}.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${{ matrix.artifact }}.zip" | Set-Content "${{ matrix.artifact }}.zip.sha256"
 
       - name: Package Binary (Unix)
         if: runner.os != 'Windows'
         run: |
           tar -czf "${{ matrix.artifact }}.tar.gz" -C target/release "${{ matrix.bin }}" -C ../.. README.md LICENSE
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+          else
+            shasum -a 256 "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+          fi
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
@@ -68,4 +85,6 @@ jobs:
           generate_release_notes: true
           files: |
             ${{ matrix.artifact }}.zip
+            ${{ matrix.artifact }}.zip.sha256
             ${{ matrix.artifact }}.tar.gz
+            ${{ matrix.artifact }}.tar.gz.sha256

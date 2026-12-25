@@ -11,7 +11,7 @@ use tracing_subscriber::EnvFilter;
 use astro::ingest::{list_serial_ports, TransportController, TransportMode};
 use astro::protocol::{decode_cobs_packet, encode_cobs_packet, TelemetryFrame};
 use astro::ring_buffer::TelemetryStore;
-use astro::server::{build_router, AppState};
+use astro::server::{build_router_with_security, AppState};
 use astro::simulator::SimulatorParams;
 use astro::workspace::WorkspaceManager;
 
@@ -70,6 +70,18 @@ struct Cli {
     /// Run ASTRO as a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
     #[arg(long, default_value_t = false)]
     mcp: bool,
+
+    /// Bearer token for HTTP/WebSocket authentication (mandatory for non-loopback --host)
+    #[arg(long)]
+    auth_token: Option<String>,
+
+    /// Allow the MCP server's write_sketch tool to modify workspace files (explicit opt-in)
+    #[arg(long, default_value_t = false)]
+    mcp_allow_write: bool,
+
+    /// Allow the MCP server's upload_sketch tool to flash connected hardware (explicit opt-in)
+    #[arg(long, default_value_t = false)]
+    mcp_allow_upload: bool,
 }
 
 fn run_benchmark() {
@@ -106,7 +118,11 @@ async fn main() {
     let cli = Cli::parse();
 
     if cli.mcp {
-        astro::mcp::run_mcp_stdio(cli.workspace).await;
+        let policy = astro::mcp::McpPolicy {
+            allow_write: cli.mcp_allow_write,
+            allow_upload: cli.mcp_allow_upload,
+        };
+        astro::mcp::run_mcp_stdio(cli.workspace, policy).await;
         return;
     }
 
@@ -166,7 +182,11 @@ async fn main() {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            if parsed.is_empty() { default_channels() } else { parsed }
+            if parsed.is_empty() {
+                default_channels()
+            } else {
+                parsed
+            }
         }
         None => default_channels(),
     };
@@ -175,6 +195,56 @@ async fn main() {
     let sim_params = Arc::new(Mutex::new(SimulatorParams::default()));
     let (tx, _rx) = broadcast::channel::<TelemetryFrame>(4096);
     let (console_tx, _crx) = broadcast::channel::<String>(512);
+
+    let bind_ip: IpAddr = match cli.host.trim().parse() {
+        Ok(ip) => ip,
+        Err(_) => {
+            eprintln!(
+                "Invalid --host IP address '{}'. Expected IPv4 or IPv6 (e.g. 127.0.0.1).",
+                cli.host
+            );
+            std::process::exit(2);
+        }
+    };
+
+    let env_token = std::env::var("ASTRO_AUTH_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let provided_token = cli.auth_token.clone().or(env_token);
+    let loopback = astro::security::is_loopback_ip(bind_ip);
+    let auth_token = if !loopback {
+        match provided_token {
+            Some(token) => {
+                if let Err(err) = astro::security::validate_auth_token(&token) {
+                    eprintln!("Invalid --auth-token / ASTRO_AUTH_TOKEN: {}", err);
+                    std::process::exit(2);
+                }
+                Some(token.trim().to_string())
+            }
+            None => {
+                let generated = astro::security::generate_token();
+                eprintln!(
+                    "ASTRO is bound to non-loopback address {}. Authentication is REQUIRED.",
+                    bind_ip
+                );
+                eprintln!(
+                    "Generated bearer token (set --auth-token or ASTRO_AUTH_TOKEN to choose your own):"
+                );
+                eprintln!("  {}", generated);
+                Some(generated)
+            }
+        }
+    } else if let Some(token) = provided_token {
+        if let Err(err) = astro::security::validate_auth_token(&token) {
+            eprintln!("Invalid --auth-token / ASTRO_AUTH_TOKEN: {}", err);
+            std::process::exit(2);
+        }
+        Some(token.trim().to_string())
+    } else {
+        None
+    };
+    let security = astro::security::SecurityConfig::for_bind(bind_ip, auth_token.clone());
+    let require_auth = security.require_auth;
 
     let workspace = Arc::new(WorkspaceManager::new(cli.workspace));
     let transport = Arc::new(Mutex::new(TransportController::new(
@@ -185,24 +255,20 @@ async fn main() {
         sim_params.clone(),
     )));
 
-    let app = build_router(AppState {
-        store,
-        tx,
-        console_tx,
-        transport,
-        workspace: workspace.clone(),
-        channel_names,
-        sim_params,
-        build_lock: Arc::new(Mutex::new(())),
-    });
-
-    let bind_ip: IpAddr = match cli.host.trim().parse() {
-        Ok(ip) => ip,
-        Err(_) => {
-            eprintln!("Invalid --host IP address '{}'. Expected IPv4 or IPv6 (e.g. 127.0.0.1).", cli.host);
-            std::process::exit(2);
-        }
-    };
+    let app = build_router_with_security(
+        AppState {
+            store,
+            tx,
+            console_tx,
+            transport,
+            workspace: workspace.clone(),
+            channel_names,
+            sim_params,
+            build_lock: Arc::new(Mutex::new(())),
+            approvals: Arc::new(astro::security::ApprovalManager::new()),
+        },
+        security,
+    );
 
     let mut listener = None;
     for offset in 0..=20u16 {
@@ -220,7 +286,18 @@ async fn main() {
     };
 
     let bound_addr = listener.local_addr().expect("Failed to read bound address");
-    let url = format!("http://{}", bound_addr);
+    let host_for_url = if bind_ip.is_unspecified() {
+        "127.0.0.1".to_string()
+    } else if bind_ip.is_ipv6() {
+        format!("[{}]", bind_ip)
+    } else {
+        bind_ip.to_string()
+    };
+    let base_url = format!("http://{}:{}", host_for_url, bound_addr.port());
+    let url = match auth_token.as_ref() {
+        Some(token) => format!("{}/?token={}", base_url, token),
+        None => base_url.clone(),
+    };
 
     info!(
         "ASTRO Robotics IDE v{} [{}] — workspace: {}",
@@ -228,17 +305,39 @@ async fn main() {
         initial_mode.label(),
         workspace.root().display()
     );
-    info!("IDE ready at {}", url);
+    info!("IDE ready at {}", base_url);
+    if require_auth {
+        eprintln!("Authentication is REQUIRED. Open this URL in your browser:");
+        eprintln!("  {}", url);
+    }
 
     if cli.open {
         let _ = open::that(&url);
     }
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            info!("Shutting down ASTRO IDE...");
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("Server error");
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    info!("Shutting down ASTRO IDE...");
 }
