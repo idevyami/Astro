@@ -5,9 +5,9 @@
 **Base commit:** `c6846150aa5ce7545d66506ed9cace60817ed3c1` ("Release ASTRO v1.0.0 Gold Master")
 **Branch:** `release/astro-hardening-closure`
 **Target commit:** `01df987e78cffd7d03e5cb31b361304b4e00c6b3` (validated code/config/docs commit)
-**Validated branch head:** `fb351713c970b8e222d7be1d0588cb91444d01e0` (checklist documentation commit; CI run `51873744597` passed)
+**Validated branch head:** `185061162b6818531d99391e0831cd51658b7ca4` (CI run `51876846788` passed; this checklist update commit is documentation-only)
 **Pull request:** https://github.com/idevyami/Astro/pull/1
-**Latest CI run:** https://github.com/idevyami/Astro/actions/runs/51873744597 — all jobs passed on `fb351713c970b8e222d7be1d0588cb91444d01e0`; prior run `51871194515` on `01df987e78cffd7d03e5cb31b361304b4e00c6b3` also passed
+**Latest CI run:** https://github.com/idevyami/Astro/actions/runs/51876846788 — all jobs passed on `185061162b6818531d99391e0831cd51658b7ca4`; prior runs `51873744597` on `fb351713c970b8e222d7be1d0588cb91444d01e0` and `51871194515` on `01df987e78cffd7d03e5cb31b361304b4e00c6b3` also passed
 **Environment:** Windows x86_64 (DESKTOP-14C4O82), Rust 1.100.1, Node 24.11.1, npm 11.6.2, `arduino-cli` 1.6.1 (local isolated install), `arduino:avr` 1.8.8, no supported MCU board attached.
 
 ## Status Legend
@@ -127,7 +127,7 @@
 | CI `security-audit` runs `cargo audit` and `cargo deny check` | PASS | CI run `51871194515` — `security-audit` succeeded |
 | Release workflow uses `--locked`, rustfmt, clippy, checksums | PASS (static review) | `.github/workflows/release.yml` |
 | Release packaging simulation | PASS | Windows zip + SHA-256; tar command simulation; extracted binary reports `astro 1.0.0` |
-| GitHub Actions CI execution | PASS | CI run `51873744597` on `fb351713c970b8e222d7be1d0588cb91444d01e0`: ubuntu-latest, macos-latest, windows-latest, and security-audit all succeeded; run `51871194515` on `01df987e78cffd7d03e5cb31b361304b4e00c6b3` also passed |
+| GitHub Actions CI execution | PASS | CI run `51876846788` on `185061162b6818531d99391e0831cd51658b7ca4`: ubuntu-latest, macos-latest, windows-latest, and security-audit all succeeded; prior runs `51873744597` on `fb351713c970b8e222d7be1d0588cb91444d01e0` and `51871194515` on `01df987e78cffd7d03e5cb31b361304b4e00c6b3` also passed |
 | Release artifact publish / tag | NOT TESTED | Intentionally not performed |
 | Release workflow execution | NOT TESTED | No tag pushed |
 
@@ -151,8 +151,9 @@ See [DEPLOYMENT_SECURITY.md](DEPLOYMENT_SECURITY.md) for the full rationale.
   - `49a353e72b10ab6d38b2be098657468e3093f6e8` — `fix: address review findings for auth, rollback, and ZIP paths`
   - `01df987e78cffd7d03e5cb31b361304b4e00c6b3` — `chore(release): add cargo-deny policy and hardware validation evidence`
   - `fb351713c970b8e222d7be1d0588cb91444d01e0` — `docs(release): finalize release checklist with validation evidence`
+  - `185061162b6818531d99391e0831cd51658b7ca4` — `docs(release): record final validated head and CI run`
 - Pull request: https://github.com/idevyami/Astro/pull/1 — open, mergeable, clean merge state.
-- GitHub Actions CI: run `51873744597` on `fb351713c970b8e222d7be1d0588cb91444d01e0` — all jobs passed; run `51871194515` on `01df987e78cffd7d03e5cb31b361304b4e00c6b3` also passed.
+- GitHub Actions CI: run `51876846788` on `185061162b6818531d99391e0831cd51658b7ca4` — all jobs passed; prior runs `51873744597` on `fb351713c970b8e222d7be1d0588cb91444d01e0` and `51871194515` on `01df987e78cffd7d03e5cb31b361304b4e00c6b3` also passed.
 - Review: Capy review Round 3 found no issues; all four prior findings were resolved in `49a353e72b10ab6d38b2be098657468e3093f6e8`.
 - Branch protection: none configured (`GET /branches/main/protection` returned "Branch not protected"); no required status checks configured.
 - Required approvals: user approval to merge PR #1 and to publish a release.
