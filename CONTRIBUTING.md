@@ -57,7 +57,7 @@ Note: The Rust binary embeds `web/dist` at compile time via `rust-embed`. Always
 ## Pull Request Checklist
 
 - [ ] All 96 frontend tests pass (`npm test`) and TypeScript builds cleanly (`npm run build`).
-- [ ] All 57 Rust tests pass (`cargo test --all-targets --locked`) with zero Clippy warnings (`cargo clippy --all-targets --locked -- -D warnings`) and clean formatting (`cargo fmt --all -- --check`).
+- [ ] All 63 Rust tests pass (`cargo test --all-targets --locked`) with zero Clippy warnings (`cargo clippy --all-targets --locked -- -D warnings`) and clean formatting (`cargo fmt --all -- --check`).
 - [ ] Release build succeeds (`cargo build --release --locked`).
 - [ ] Dependency audit passes (`cargo audit` locally or the CI `security-audit` job) and `npm audit` reports no vulnerabilities.
 - [ ] Zero emojis added to UI source files.

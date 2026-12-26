@@ -133,6 +133,7 @@ let macroRepeatTimer: number | null = null;
 let crashScanDebounce: number | null = null;
 let autoSaveEnabled = false;
 let autoSaveTimer: number | null = null;
+let buildInFlight = false;
 let lastCompiledFlashBytes = 0;
 let autotuneActive = false;
 let burnInReboots = 0;
@@ -153,6 +154,7 @@ const selSource = document.getElementById("sel-source") as HTMLSelectElement;
 const btnRefreshPorts = document.getElementById("btn-refresh-ports")!;
 const btnVerify = document.getElementById("btn-verify") as HTMLButtonElement;
 const btnFlash = document.getElementById("btn-flash") as HTMLButtonElement;
+const btnBuildCancel = document.getElementById("btn-build-cancel") as HTMLButtonElement | null;
 const transportBadge = document.getElementById("transport-badge")!;
 const hudRate = document.getElementById("hud-rate")!;
 const fileTreeEl = document.getElementById("file-tree")!;
@@ -287,6 +289,19 @@ const editor = new AstroCodeEditor(document.getElementById("code-editor")!, {
   },
 });
 
+function replaceActiveEditorContent(code: string) {
+  editor.setContent(code);
+  const tab = openTabs.find((t) => t.path === activeFilePath);
+  if (tab) {
+    tab.content = code;
+    tab.dirty = code !== tab.savedContent;
+    renderEditorTabs();
+  }
+  saveStatusEl.textContent = tab?.dirty ? "Unsaved" : "Saved";
+  runStaticLinter();
+  refreshCodeIntelligence();
+}
+
 const homeHub = new HomeHubView(document.getElementById("home-pane")!, {
   onNavigate: (mode) => setViewMode(mode),
   onSelectBoard: (fqbn, openPinout) => {
@@ -329,7 +344,7 @@ const pinout = new PinoutExplorer(document.getElementById("pinout-pane")!, {
 });
 const workbench = new CircuitWorkbench(document.getElementById("lab-pane")!, {
   getCode: () => editor.getContent(),
-  onApplyCode: (code) => { setViewMode("code"); editor.setContent(code); runStaticLinter(); },
+  onApplyCode: (code) => { setViewMode("code"); replaceActiveEditorContent(code); },
   onBoardChange: (boardId) => {
     const target = boards.find((b) => b.id === boardId);
     if (target && selBoard.value !== target.fqbn) {
@@ -344,9 +359,11 @@ const partsCatalogHost = document.getElementById("parts-catalog-host")!;
 const composerPanel = new HardwareComposerPanel(composerHost, {
   onInjectCode: (code, replace) => {
     setViewMode("code");
-    if (replace) editor.setContent(code);
-    else editor.insertAtCursor("\n" + code + "\n");
-    runStaticLinter();
+    if (replace) replaceActiveEditorContent(code);
+    else {
+      editor.insertAtCursor("\n" + code + "\n");
+      runStaticLinter();
+    }
   },
   onToast: (msg, type) => showToast(msg, type),
 });
@@ -403,7 +420,7 @@ const aiAgent = new AiCopilotView(document.getElementById("ai-pane")!, {
     latestLintIssues.map((i) => `Line ${i.line} [${i.severity.toUpperCase()}] ${i.title}: ${i.detail}`).join("\n"),
   getCrashSummary: () => latestCrashSummary,
   onInsertCode: (code) => { setViewMode("code"); editor.insertAtCursor("\n" + code + "\n"); runStaticLinter(); showToast("Inserted AI code at cursor", "ok"); },
-  onReplaceCode: (code) => { setViewMode("code"); editor.setContent(code); runStaticLinter(); showToast("Replaced active sketch with AI code", "ok"); },
+  onReplaceCode: (code) => { setViewMode("code"); replaceActiveEditorContent(code); showToast("Replaced active sketch with AI code", "ok"); },
   onExecuteAction: (action) => executeAgentAction(action),
   onToast: (msg, type) => showToast(msg, type),
 });
@@ -708,38 +725,25 @@ async function renameWorkspaceFile(item: FileEntry) {
   const nextPath = window.prompt(`Rename "${item.path}" to:`, item.path);
   if (!nextPath || !nextPath.trim() || nextPath.trim() === item.path) return;
   const target = nextPath.trim();
+  if (openTabs.some((t) => t.path === target && t.path !== item.path)) {
+    showToast(`A tab is already open for ${target}`, "err");
+    return;
+  }
   try {
-    let content = openTabs.find((t) => t.path === item.path)?.content;
-    if (content === undefined) {
-      const r = await fetch(`/api/file?path=${encodeURIComponent(item.path)}`);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
-      content = typeof d?.content === "string" ? d.content : "";
-    }
-    const writeRes = await approvedFetch(
-      "/api/file",
+    const res = await approvedFetch(
+      "/api/file/rename",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: target, content }),
+        body: JSON.stringify({ from: item.path, to: target }),
       },
-      buildApprovalRequest("write_file", target, { content }),
+      buildApprovalRequest("rename_file", item.path, { to: target }),
     );
-    if (!writeRes.ok) throw new Error(await readApiError(writeRes));
-    const deleteRes = await approvedFetch(
-      `/api/file?path=${encodeURIComponent(item.path)}`,
-      { method: "DELETE" },
-      buildApprovalRequest("delete_file", item.path, {}),
-    );
-    if (!deleteRes.ok) {
-      throw new Error(`Created ${target} but failed to delete ${item.path}: ${await readApiError(deleteRes)}`);
-    }
+    if (!res.ok) throw new Error(await readApiError(res));
     const tab = openTabs.find((t) => t.path === item.path);
     if (tab) {
       tab.path = target;
       tab.name = target.split("/").pop() || target;
-      tab.savedContent = content ?? "";
-      tab.dirty = false;
       if (activeFilePath === item.path) activeFilePath = target;
     }
     await loadFileTree(false);
@@ -760,27 +764,30 @@ async function duplicateWorkspaceFile(item: FileEntry) {
   const target = window.prompt(`Duplicate "${item.path}" as:`, suggested);
   if (!target || !target.trim()) return;
   const clean = target.trim();
+  if (openTabs.some((t) => t.path === clean)) {
+    showToast(`A tab is already open for ${clean}`, "err");
+    return;
+  }
+  const sourceDirty = openTabs.some((t) => t.path === item.path && t.dirty);
   try {
-    let content = openTabs.find((t) => t.path === item.path)?.content;
-    if (content === undefined) {
-      const r = await fetch(`/api/file?path=${encodeURIComponent(item.path)}`);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
-      content = typeof d?.content === "string" ? d.content : "";
-    }
-    const writeRes = await approvedFetch(
-      "/api/file",
+    const res = await approvedFetch(
+      "/api/file/duplicate",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: clean, content }),
+        body: JSON.stringify({ from: item.path, to: clean }),
       },
-      buildApprovalRequest("write_file", clean, { content }),
+      buildApprovalRequest("duplicate_file", item.path, { to: clean }),
     );
-    if (!writeRes.ok) throw new Error(await readApiError(writeRes));
+    if (!res.ok) throw new Error(await readApiError(res));
     await loadFileTree(false);
     await openFile(clean);
-    showToast(`Duplicated to ${clean}`, "ok");
+    showToast(
+      sourceDirty
+        ? `Duplicated saved version to ${clean} (save first to include unsaved edits)`
+        : `Duplicated to ${clean}`,
+      "ok",
+    );
   } catch (err) {
     showToast(`Duplicate failed: ${String(err)}`, "err");
   }
@@ -975,17 +982,25 @@ document.getElementById("form-new-file")!.addEventListener("submit", async (e) =
   const clean = (document.getElementById("inp-new-file") as HTMLInputElement).value.trim();
   if (!clean) return;
   const template = `// ${clean}\n#include <Arduino.h>\n\nvoid setup() {\n  Serial.begin(115200);\n  Serial.println("# ASTRO Sketch Ready");\n}\n\nvoid loop() {\n  static uint32_t lastMs = 0;\n  if (millis() - lastMs < 100UL) return;\n  lastMs = millis();\n}\n`;
+  if (workspaceFiles.some((f) => f.path === clean)) {
+    showToast(`File already exists: ${clean}`, "err");
+    return;
+  }
   try {
     const res = await approvedFetch(
       "/api/file",
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: clean, content: template }) },
-      buildApprovalRequest("write_file", clean, { content: template }),
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: clean, content: template, create_only: true }) },
+      buildApprovalRequest("write_file", clean, { content: template, create_only: true }),
     );
-    closeModal("modal-new-file");
-    if (res.ok) { await loadFileTree(false); await openFile(clean); showToast(`Created ${clean}`, "ok"); }
-    else { showToast(`Failed to create ${clean}: ${await readApiError(res)}`, "err"); }
+    if (res.ok) {
+      closeModal("modal-new-file");
+      await loadFileTree(false);
+      await openFile(clean);
+      showToast(`Created ${clean}`, "ok");
+    } else {
+      showToast(`Failed to create ${clean}: ${await readApiError(res)}`, "err");
+    }
   } catch (err) {
-    closeModal("modal-new-file");
     showToast(`Create file failed: ${String(err)}`, "err");
   }
 });
@@ -1087,6 +1102,10 @@ document.getElementById("form-custom-lib")?.addEventListener("submit", async (e)
 });
 
 async function runBuild(endpoint: "/api/compile" | "/api/upload"): Promise<BuildResult | null> {
+  if (buildInFlight) {
+    showToast("A build or flash is already in progress", "info");
+    return null;
+  }
   const tab = openTabs.find((t) => t.path === activeFilePath);
   if (tab?.dirty) {
     const saved = await saveActiveFile();
@@ -1095,10 +1114,18 @@ async function runBuild(endpoint: "/api/compile" | "/api/upload"): Promise<Build
       return null;
     }
   }
-  if (!activeFilePath) return null;
+  if (!activeFilePath) {
+    showToast("Open a sketch file before building", "err");
+    return null;
+  }
+  buildInFlight = true;
   setViewMode(appEl.dataset.view === "split" ? "split" : "code");
   switchDock("build");
   btnVerify.disabled = true; btnFlash.disabled = true;
+  if (btnBuildCancel) {
+    btnBuildCancel.classList.remove("hidden");
+    btnBuildCancel.disabled = false;
+  }
   buildLogEl.textContent = endpoint === "/api/upload" ? `Flashing ${activeFilePath}...\n` : `Compiling ${activeFilePath}...\n`;
   try {
     const port = selSource.value.startsWith("serial:") ? selSource.value.replace("serial:", "") : null;
@@ -1157,24 +1184,56 @@ async function runBuild(endpoint: "/api/compile" | "/api/upload"): Promise<Build
     if (buildHistory.length > 15) buildHistory.length = 15;
     renderBuildHistory();
 
+    const cancelled = result.error_kind === "cancelled";
     const header = result.success
       ? `SUCCESS (${result.duration_ms} ms)\n`
+      : cancelled
+      ? `CANCELLED (${result.duration_ms} ms)\n`
       : parsed.conflict
       ? `BUSY (409 Conflict)\n`
       : `FAILED (${result.duration_ms} ms)\n`;
     buildLogEl.textContent = `${header}${result.command ? `$ ${result.command}\n\n` : ""}${result.stdout}${result.stderr ? (result.stdout ? "\n" : "") + result.stderr : ""}`;
-    showToast(result.success ? "Build succeeded" : parsed.conflict ? parsed.message : `Build failed (${latestCompilerDiags.filter((d) => d.severity === "error").length} errors)`, result.success ? "ok" : "err");
+    showToast(
+      result.success
+        ? "Build succeeded"
+        : cancelled
+        ? "Build cancelled"
+        : parsed.conflict
+        ? parsed.message
+        : `Build failed (${latestCompilerDiags.filter((d) => d.severity === "error").length} errors)`,
+      result.success ? "ok" : cancelled ? "info" : "err",
+    );
     return result;
   } catch (err) {
     buildLogEl.textContent = `Build error: ${String(err)}`;
     showToast(`Build error: ${String(err)}`, "err");
     return null;
   } finally {
+    buildInFlight = false;
     btnVerify.disabled = false; btnFlash.disabled = false;
+    if (btnBuildCancel) {
+      btnBuildCancel.classList.add("hidden");
+      btnBuildCancel.disabled = false;
+    }
   }
 }
 btnVerify.addEventListener("click", () => runBuild("/api/compile"));
 btnFlash.addEventListener("click", () => runBuild("/api/upload"));
+btnBuildCancel?.addEventListener("click", async () => {
+  if (!btnBuildCancel) return;
+  btnBuildCancel.disabled = true;
+  try {
+    const res = await fetch("/api/build/cancel", { method: "POST" });
+    if (!res.ok) throw new Error(await readApiError(res));
+    const data = await res.json().catch(() => ({}));
+    const cancelled = Boolean(data?.cancelled);
+    showToast(cancelled ? "Cancellation requested..." : "No active build to cancel", cancelled ? "info" : "err");
+    if (!cancelled) btnBuildCancel.disabled = false;
+  } catch (err) {
+    btnBuildCancel.disabled = false;
+    showToast(`Cancel failed: ${String(err)}`, "err");
+  }
+});
 
 function updateBoardCard() {
   const b = boards.find((x) => x.fqbn === selBoard.value);
@@ -2701,8 +2760,7 @@ async function executeAgentAction(action: AgentAction): Promise<{ ok: boolean; o
       }
       case "inject_i2c_scanner": {
         setViewMode("code");
-        editor.setContent(I2C_SCANNER_SKETCH);
-        runStaticLinter();
+        replaceActiveEditorContent(I2C_SCANNER_SKETCH);
         return { ok: true, output: "Loaded 1-Click I2C Bus Scanner sketch into Editor." };
       }
       case "highlight_pin": {

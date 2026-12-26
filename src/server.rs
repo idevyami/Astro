@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,10 +24,12 @@ use crate::security::{
 };
 use crate::simulator::SimulatorParams;
 use crate::toolchain::{
-    compile_sketch, detect_arduino_cli, find_sketch_elf, install_board_core, install_library,
-    install_library_custom, list_board_cores, search_libraries, supported_boards, upload_sketch,
-    upload_sketch_ota, validate_core_id, validate_custom_library, validate_fqbn,
-    validate_library_name, validate_ota_host, validate_serial_port, BoardDefinition, BuildResult,
+    compile_sketch_cancellable, detect_arduino_cli, find_sketch_elf,
+    install_board_core_cancellable, install_library_cancellable,
+    install_library_custom_cancellable, list_board_cores, search_libraries, supported_boards,
+    upload_sketch_cancellable, upload_sketch_ota_cancellable, validate_core_id,
+    validate_custom_library, validate_fqbn, validate_library_name, validate_ota_host,
+    validate_serial_port, BoardDefinition, BuildResult,
 };
 use crate::workspace::{FileEntry, WorkspaceError, WorkspaceManager, MAX_WORKSPACE_FILE_BYTES};
 
@@ -48,6 +51,7 @@ pub struct AppState {
     pub channel_names: Vec<String>,
     pub sim_params: Arc<Mutex<SimulatorParams>>,
     pub build_lock: Arc<Mutex<()>>,
+    pub build_cancel: Arc<AtomicBool>,
     pub approvals: Arc<ApprovalManager>,
 }
 
@@ -79,6 +83,14 @@ struct FileQuery {
 struct SaveFileRequest {
     path: String,
     content: String,
+    #[serde(default)]
+    create_only: bool,
+}
+
+#[derive(Deserialize)]
+struct FileTransferRequest {
+    from: String,
+    to: String,
 }
 
 #[derive(Deserialize)]
@@ -130,8 +142,11 @@ pub fn build_router_with_security(state: AppState, security: SecurityConfig) -> 
                 .post(save_file_handler)
                 .delete(delete_file_handler),
         )
+        .route("/api/file/rename", post(rename_file_handler))
+        .route("/api/file/duplicate", post(duplicate_file_handler))
         .route("/api/approvals", post(approvals_handler))
         .route("/api/compile", post(compile_handler))
+        .route("/api/build/cancel", post(build_cancel_handler))
         .route("/api/upload", post(upload_handler))
         .route("/api/upload-ota", post(upload_ota_handler))
         .route("/api/toolchain/cores", get(toolchain_cores_handler))
@@ -332,6 +347,7 @@ fn workspace_error_status(err: &WorkspaceError) -> StatusCode {
     match err {
         WorkspaceError::InvalidPath(_) => StatusCode::BAD_REQUEST,
         WorkspaceError::NotFound(_) => StatusCode::NOT_FOUND,
+        WorkspaceError::AlreadyExists(_) => StatusCode::CONFLICT,
         WorkspaceError::IsDirectory(_) => StatusCode::BAD_REQUEST,
         WorkspaceError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
         WorkspaceError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -415,7 +431,17 @@ fn list_serial_ports_cached() -> Vec<String> {
 }
 
 async fn status_handler(State(state): State<AppState>) -> Json<StatusResponse> {
-    let store = state.store.lock().await;
+    let (total_frames, crc_errors, dropped_frames, recording, recorded_frames, ring_frames) = {
+        let store = state.store.lock().await;
+        (
+            store.total_frames,
+            store.crc_errors,
+            store.dropped_frames,
+            store.is_recording(),
+            store.recorded_count(),
+            store.ring_len(),
+        )
+    };
     let sim_params = state.sim_params.lock().await.clone();
     let (transport, is_demo) = {
         let t = state.transport.lock().await;
@@ -430,12 +456,12 @@ async fn status_handler(State(state): State<AppState>) -> Json<StatusResponse> {
         workspace_root: state.workspace.root().display().to_string(),
         arduino_cli,
         channels: state.channel_names.clone(),
-        total_frames: store.total_frames,
-        crc_errors: store.crc_errors,
-        dropped_frames: store.dropped_frames,
-        recording: store.is_recording(),
-        recorded_frames: store.recorded_count(),
-        ring_frames: store.ring_len(),
+        total_frames,
+        crc_errors,
+        dropped_frames,
+        recording,
+        recorded_frames,
+        ring_frames,
         sim_params,
         serial_ports: list_serial_ports_cached(),
         boards: supported_boards(),
@@ -485,7 +511,11 @@ async fn save_file_handler(
             ),
         );
     }
-    let params = serde_json::json!({ "content": req.content });
+    let params = if req.create_only {
+        serde_json::json!({ "content": req.content, "create_only": true })
+    } else {
+        serde_json::json!({ "content": req.content })
+    };
     if let Err(resp) = require_approval(
         &state,
         &headers,
@@ -495,7 +525,12 @@ async fn save_file_handler(
     ) {
         return resp;
     }
-    match state.workspace.write_file(&req.path, &req.content) {
+    let result = if req.create_only {
+        state.workspace.write_file_new(&req.path, &req.content)
+    } else {
+        state.workspace.write_file(&req.path, &req.content)
+    };
+    match result {
         Ok(()) => Json(serde_json::json!({ "ok": true, "path": req.path })).into_response(),
         Err(e) => (
             workspace_error_status(&e),
@@ -537,6 +572,94 @@ async fn delete_file_handler(
     }
 }
 
+async fn rename_file_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<FileTransferRequest>,
+) -> Response {
+    if let Err(e) = state.workspace.resolve_safe(&req.from) {
+        return (
+            workspace_error_status(&e),
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    if let Err(e) = state.workspace.resolve_safe(&req.to) {
+        return (
+            workspace_error_status(&e),
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let params = serde_json::json!({ "to": req.to });
+    if let Err(resp) = require_approval(
+        &state,
+        &headers,
+        OperationKind::RenameFile,
+        &req.from,
+        &params,
+    ) {
+        return resp;
+    }
+    match state.workspace.rename_file(&req.from, &req.to) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "from": req.from,
+            "to": req.to
+        }))
+        .into_response(),
+        Err(e) => (
+            workspace_error_status(&e),
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn duplicate_file_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<FileTransferRequest>,
+) -> Response {
+    if let Err(e) = state.workspace.resolve_safe(&req.from) {
+        return (
+            workspace_error_status(&e),
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    if let Err(e) = state.workspace.resolve_safe(&req.to) {
+        return (
+            workspace_error_status(&e),
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let params = serde_json::json!({ "to": req.to });
+    if let Err(resp) = require_approval(
+        &state,
+        &headers,
+        OperationKind::DuplicateFile,
+        &req.from,
+        &params,
+    ) {
+        return resp;
+    }
+    match state.workspace.duplicate_file(&req.from, &req.to) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "from": req.from,
+            "to": req.to
+        }))
+        .into_response(),
+        Err(e) => (
+            workspace_error_status(&e),
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 fn build_error_response(status: StatusCode, stderr: impl Into<String>) -> Response {
     let error_kind = if status == StatusCode::CONFLICT {
         "conflict"
@@ -566,6 +689,17 @@ fn build_conflict_response() -> Response {
     )
 }
 
+async fn build_cancel_handler(State(state): State<AppState>) -> Response {
+    let active = match state.build_lock.try_lock() {
+        Ok(_guard) => false,
+        Err(_) => true,
+    };
+    if active {
+        state.build_cancel.store(true, Ordering::SeqCst);
+    }
+    Json(serde_json::json!({ "ok": true, "cancelled": active })).into_response()
+}
+
 async fn compile_handler(State(state): State<AppState>, Json(req): Json<BuildRequest>) -> Response {
     let fqbn = match validate_fqbn(&req.fqbn) {
         Ok(f) => f,
@@ -586,7 +720,9 @@ async fn compile_handler(State(state): State<AppState>, Json(req): Json<BuildReq
     let Ok(_build_guard) = state.build_lock.try_lock() else {
         return build_conflict_response();
     };
-    Json(compile_sketch(&sketch_dir, fqbn).await).into_response()
+    state.build_cancel.store(false, Ordering::SeqCst);
+    Json(compile_sketch_cancellable(&sketch_dir, fqbn, Some(state.build_cancel.as_ref())).await)
+        .into_response()
 }
 
 async fn upload_handler(
@@ -619,6 +755,7 @@ async fn upload_handler(
     let Ok(_build_guard) = state.build_lock.try_lock() else {
         return build_conflict_response();
     };
+    state.build_cancel.store(false, Ordering::SeqCst);
 
     let approval_params = serde_json::json!({
         "file_path": req.file_path,
@@ -650,7 +787,8 @@ async fn upload_handler(
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
-    let result = upload_sketch(&sketch_dir, fqbn, port).await;
+    let result =
+        upload_sketch_cancellable(&sketch_dir, fqbn, port, Some(state.build_cancel.as_ref())).await;
 
     // Restore previous serial/UDP transport after flashing completes
     if let Some(mode) = prev_mode {
@@ -697,6 +835,7 @@ async fn libs_install_handler(
     let Ok(_build_guard) = state.build_lock.try_lock() else {
         return build_conflict_response();
     };
+    state.build_cancel.store(false, Ordering::SeqCst);
     let params = serde_json::json!({});
     if let Err(resp) = require_approval(
         &state,
@@ -707,7 +846,8 @@ async fn libs_install_handler(
     ) {
         return resp;
     }
-    Json(install_library(clean_name).await).into_response()
+    Json(install_library_cancellable(clean_name, Some(state.build_cancel.as_ref())).await)
+        .into_response()
 }
 
 async fn libs_install_custom_handler(
@@ -722,6 +862,7 @@ async fn libs_install_custom_handler(
     let Ok(_build_guard) = state.build_lock.try_lock() else {
         return build_conflict_response();
     };
+    state.build_cancel.store(false, Ordering::SeqCst);
     let params = serde_json::json!({ "kind": clean_kind, "source": clean_source });
     if let Err(resp) = require_approval(
         &state,
@@ -732,7 +873,15 @@ async fn libs_install_custom_handler(
     ) {
         return resp;
     }
-    Json(install_library_custom(clean_kind, clean_source).await).into_response()
+    Json(
+        install_library_custom_cancellable(
+            clean_kind,
+            clean_source,
+            Some(state.build_cancel.as_ref()),
+        )
+        .await,
+    )
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -776,6 +925,7 @@ async fn upload_ota_handler(
     let Ok(_build_guard) = state.build_lock.try_lock() else {
         return build_conflict_response();
     };
+    state.build_cancel.store(false, Ordering::SeqCst);
     let params = serde_json::json!({
         "file_path": req.file_path,
         "fqbn": fqbn,
@@ -786,7 +936,16 @@ async fn upload_ota_handler(
     {
         return resp;
     }
-    Json(upload_sketch_ota(&sketch_dir, fqbn, host_ip).await).into_response()
+    Json(
+        upload_sketch_ota_cancellable(
+            &sketch_dir,
+            fqbn,
+            host_ip,
+            Some(state.build_cancel.as_ref()),
+        )
+        .await,
+    )
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -812,6 +971,7 @@ async fn toolchain_install_core_handler(
     let Ok(_build_guard) = state.build_lock.try_lock() else {
         return build_conflict_response();
     };
+    state.build_cancel.store(false, Ordering::SeqCst);
     let params = serde_json::json!({});
     if let Err(resp) = require_approval(
         &state,
@@ -822,7 +982,8 @@ async fn toolchain_install_core_handler(
     ) {
         return resp;
     }
-    Json(install_board_core(clean_core).await).into_response()
+    Json(install_board_core_cancellable(clean_core, Some(state.build_cancel.as_ref())).await)
+        .into_response()
 }
 
 async fn usb_doctor_handler() -> Json<crate::usb_doctor::UsbDoctorReport> {
@@ -1123,12 +1284,14 @@ fn validate_ws_command(cmd: ControlCommand) -> Option<ControlCommand> {
 async fn handle_socket(socket: WebSocket, state: AppState) {
     let (mut sender, mut receiver) = socket.split();
     let mut rx = state.tx.subscribe();
+    let store = state.store.clone();
     let transport = state.transport.clone();
 
     info!("Telemetry WebSocket client connected");
 
     let mut send_task = tokio::spawn(async move {
         let mut batch: Vec<TelemetryFrame> = Vec::with_capacity(256);
+        let mut pending_dropped: u64 = 0;
         let mut flush_tick = tokio::time::interval(Duration::from_millis(16));
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -1139,13 +1302,26 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         Ok(frame) => {
                             if batch.len() < 2048 {
                                 batch.push(frame);
+                            } else {
+                                pending_dropped = pending_dropped.saturating_add(1);
                             }
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => break,
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            pending_dropped = pending_dropped.saturating_add(skipped);
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {
+                            if pending_dropped > 0 {
+                                store.lock().await.record_dropped(pending_dropped);
+                            }
+                            break;
+                        }
                     }
                 }
                 _ = flush_tick.tick() => {
+                    if pending_dropped > 0 {
+                        store.lock().await.record_dropped(pending_dropped);
+                        pending_dropped = 0;
+                    }
                     if !batch.is_empty() {
                         let payload = pack_ws_batch(&batch);
                         batch.clear();
@@ -1227,6 +1403,9 @@ async fn handle_console_socket(mut socket: WebSocket, state: AppState) {
 
 async fn static_handler(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
+    if path == "api" || path.starts_with("api/") || path == "ws" || path.starts_with("ws/") {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    }
     let asset_path = if path.is_empty() { "index.html" } else { path };
 
     match EmbeddedAssets::get(asset_path) {

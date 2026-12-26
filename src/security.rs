@@ -29,6 +29,8 @@ pub enum OperationKind {
     ListFiles,
     WriteFile,
     DeleteFile,
+    RenameFile,
+    DuplicateFile,
     CompileSketch,
     UploadSketch,
     UploadOta,
@@ -68,6 +70,8 @@ impl OperationKind {
             Self::ListFiles => "list_files",
             Self::WriteFile => "write_file",
             Self::DeleteFile => "delete_file",
+            Self::RenameFile => "rename_file",
+            Self::DuplicateFile => "duplicate_file",
             Self::CompileSketch => "compile_sketch",
             Self::UploadSketch => "upload_sketch",
             Self::UploadOta => "upload_ota",
@@ -108,6 +112,8 @@ impl OperationKind {
             Self::ListFiles,
             Self::WriteFile,
             Self::DeleteFile,
+            Self::RenameFile,
+            Self::DuplicateFile,
             Self::CompileSketch,
             Self::UploadSketch,
             Self::UploadOta,
@@ -153,6 +159,7 @@ impl OperationKind {
             | Self::AiPrompt
             | Self::ExportCsv => OperationCategory::Read,
             Self::WriteFile
+            | Self::DuplicateFile
             | Self::McpWriteSketch
             | Self::SetParam
             | Self::InjectDisturbance
@@ -175,6 +182,7 @@ impl OperationKind {
             | Self::SwitchTransport
             | Self::SerialSend => OperationCategory::Hardware,
             Self::DeleteFile
+            | Self::RenameFile
             | Self::InstallLibrary
             | Self::InstallCustomLibrary
             | Self::InstallCore => OperationCategory::Destructive,
@@ -188,6 +196,8 @@ impl OperationKind {
             self,
             Self::WriteFile
                 | Self::DeleteFile
+                | Self::RenameFile
+                | Self::DuplicateFile
                 | Self::UploadSketch
                 | Self::UploadOta
                 | Self::InstallLibrary

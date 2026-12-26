@@ -265,6 +265,7 @@ async fn main() {
             channel_names,
             sim_params,
             build_lock: Arc::new(Mutex::new(())),
+            build_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             approvals: Arc::new(astro::security::ApprovalManager::new()),
         },
         security,

@@ -28,10 +28,18 @@ impl TelemetryStore {
         }
     }
 
+    pub fn record_dropped(&mut self, count: u64) {
+        self.dropped_frames = self.dropped_frames.saturating_add(count);
+    }
+
     pub fn push(&mut self, frame: TelemetryFrame) {
         self.total_frames += 1;
-        if self.recording && self.recorded.len() < self.max_record_frames {
-            self.recorded.push(frame.clone());
+        if self.recording {
+            if self.recorded.len() < self.max_record_frames {
+                self.recorded.push(frame.clone());
+            } else {
+                self.dropped_frames = self.dropped_frames.saturating_add(1);
+            }
         }
         if self.ring.len() == self.capacity {
             self.ring.pop_front();

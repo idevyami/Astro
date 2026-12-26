@@ -18,9 +18,10 @@ been published from this working tree.
   mutating requests and WebSocket upgrades reject cross-origin `Origin` and
   cross-site `Sec-Fetch-Site` headers; API responses add `nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `no-store`.
-- **Single-use approval grants:** Mutating endpoints (file write/delete, upload,
-  OTA, library/core install, serial/UDP connect, serial send) require an
-  `X-Astro-Approval` grant requested via `POST /api/approvals`. Grants are bound
+- **Single-use approval grants:** Mutating endpoints (file write/create-only/
+  delete/rename/duplicate, upload, OTA, library/core install, serial/UDP connect,
+  serial send) require an `X-Astro-Approval` grant requested via
+  `POST /api/approvals`. Grants are bound
   to operation, target, and canonical parameter digest, expire after 120
   seconds, are single-use, and are capped at 256 pending entries.
 - **MCP least privilege:** `write_sketch` and `upload_sketch` are denied by
@@ -31,10 +32,16 @@ been published from this working tree.
 - **Workspace hardening:** Canonical root containment, rejection of traversal,
   absolute paths, hidden components, Windows reserved names, NTFS ADS, and
   symlink/reparse-point escapes; 2 MiB read/write caps; atomic temp-file writes;
-  bounded directory walks; workspace-root delete protection.
+  bounded directory walks; workspace-root delete protection. Create-only writes,
+  duplicates, and renames refuse existing targets with HTTP 409 and preserve
+  both source and target on conflict.
 - **Toolchain hardening:** Bounded `arduino-cli` stdout/stderr capture (2 MiB),
-  timeouts with kill-and-wait cleanup, `kill_on_drop`, tightened FQBN/core/
-  library/ZIP/serial/OTA validators, and cached CLI/port detection.
+  timeouts and user cancellation with kill-and-wait cleanup, `kill_on_drop`,
+  tightened FQBN/core/library/ZIP/serial/OTA validators, and cached CLI/port
+  detection. Custom Git/ZIP library installs set
+  `ARDUINO_LIBRARY_ENABLE_UNSAFE_INSTALL=true` only for the approved child
+  process; board core installs add official board-manager URLs for ESP32,
+  Teensy, RP2040 Pico, and STM32.
 - **AI hardening:** Model name and API key validation; custom base URLs reject
   embedded credentials and cloud metadata endpoints; mutating agent actions are
   flagged for approval; system prompt warns against instructions embedded in
@@ -73,13 +80,33 @@ been published from this working tree.
   characters and leading `-`; git URLs still reject whitespace.
 - Corrected reverse-proxy guidance for the loopback Host allowlist (use a
   private-interface bind with `--auth-token` for public hostnames).
+- Workspace rename, duplicate, and new-file creation are now conflict-safe:
+  existing targets return HTTP 409 and are never overwritten; rename is a single
+  atomic filesystem operation instead of write-then-delete.
+- Added cancellation for active compile, upload, OTA, and install operations via
+  `POST /api/build/cancel` and a Build dock CANCEL control; cancelled results
+  report `error_kind: "cancelled"`.
+- Fixed `/api/status` holding the telemetry store lock across `arduino-cli`
+  detection, which could stall ingest/simulator frames during status requests.
+- `dropped_frames` now counts WebSocket backpressure/recording-cap drops instead
+  of always reporting 0.
+- Unknown `/api/*` and `/ws/*` paths now return HTTP 404 instead of serving the
+  SPA shell with HTTP 200.
+- Toolchain Manager now lists and installs RP2040 Pico and STM32 cores with
+  automatic board-manager URLs; custom Git/ZIP library installs no longer fail
+  with the default `arduino-cli` unsafe-install setting.
+- AI code replacement, Circuit Lab code apply, Composer replace, and the I2C
+  scanner agent action now synchronize the active tab's content and dirty state,
+  preventing silent loss when switching tabs before saving.
 
 ### Testing
-- **153/153 automated tests passing** (57 Rust: 12 unit + 45 integration; 96 Web
+- **159/159 automated tests passing** (63 Rust: 14 unit + 49 integration; 96 Web
   unit tests). Added coverage for approval binding/single-use/TTL, auth and
-  Host/Origin/security headers, workspace atomic writes/symlink/limits, mixed
-  serial framing, MCP policy/validation, AI validators/approval flags, security
-  client helpers, and MCP catalog alignment.
+  Host/Origin/security headers, workspace atomic writes/symlink/limits,
+  conflict-safe create/duplicate/rename, build cancellation and dropped-frame
+  accounting, unknown API/WS 404s, board-core catalog coverage, mixed serial
+  framing, MCP policy/validation, AI validators/approval flags, security client
+  helpers, and MCP catalog alignment.
 - **Host-side compilation validation:** `arduino-cli` 1.6.1 with
   `arduino:avr` 1.8.8 compiled `bldc_pid_controller.ino` for Arduino Uno R3,
   Nano, and Mega 2560, plus `examples/arduino_cobs.ino` for Uno (all PASS).
@@ -104,8 +131,10 @@ been published from this working tree.
   vulnerabilities and 0 warnings across 223 Rust dependencies.
 
 ### Documentation
-- Updated `README.md`, `SECURITY.md`, `CHANGELOG.md`, and `CONTRIBUTING.md` for
-  auth, approvals, MCP opt-in flags, test counts, binary size, and limitations.
+- Updated `README.md`, `SECURITY.md`, `CHANGELOG.md`, `CONTRIBUTING.md`,
+  `HARDWARE_VALIDATION.md`, and `RELEASE_CHECKLIST.md` for auth, approvals,
+  conflict-safe file operations, build cancellation, toolchain core coverage,
+  test counts, binary size, and limitations.
 - Added `HARDWARE_VALIDATION.md` (board matrix, exact commands, safety and
   evidence guidance; all physical checks NOT TESTED/BLOCKED), `DEPLOYMENT_SECURITY.md`
   (TLS, rate-limiting, and persistent-approval recommendations), and
@@ -113,7 +142,9 @@ been published from this working tree.
 
 ### Known Limitations / Not Run
 - Physical hardware validation was **NOT RUN** (no supported boards or
-  USB-serial adapters attached; only Intel AMT SOL `COM3` is present). A local
+  USB-serial adapters attached; only Intel AMT SOL `COM3` is present). Timed-out
+  or cancelled `arduino-cli` commands kill the direct child; grandchild compiler
+  processes may survive on some platforms. A local
   isolated `arduino-cli` 1.6.1 + `arduino:avr` 1.8.8 toolchain compiled the
   validation sketch for Arduino Uno R3, Nano, and Mega 2560 (PASS), but upload,
   serial, telemetry, reconnection, and physical behavior remain BLOCKED for all

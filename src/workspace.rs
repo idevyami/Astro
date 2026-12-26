@@ -23,6 +23,7 @@ pub struct FileEntry {
 pub enum WorkspaceError {
     InvalidPath(&'static str),
     NotFound(String),
+    AlreadyExists(String),
     IsDirectory(String),
     TooLarge(String),
     Io(String),
@@ -38,9 +39,11 @@ impl std::fmt::Display for WorkspaceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidPath(msg) => f.write_str(msg),
-            Self::NotFound(msg) | Self::IsDirectory(msg) | Self::TooLarge(msg) | Self::Io(msg) => {
-                f.write_str(msg)
-            }
+            Self::NotFound(msg)
+            | Self::AlreadyExists(msg)
+            | Self::IsDirectory(msg)
+            | Self::TooLarge(msg)
+            | Self::Io(msg) => f.write_str(msg),
         }
     }
 }
@@ -267,23 +270,7 @@ impl WorkspaceManager {
         fs::read_to_string(&full).map_err(|e| map_io_error(rel, e))
     }
 
-    /// Atomically writes a workspace file: content is written to a temporary file in the
-    /// same directory, flushed/synchronized, and renamed over the target. If any step fails,
-    /// the original target file is preserved and the temporary file is removed.
-    pub fn write_file(&self, rel: &str, content: &str) -> Result<(), WorkspaceError> {
-        if content.len() > MAX_WORKSPACE_FILE_BYTES {
-            return Err(WorkspaceError::TooLarge(format!(
-                "Content for '{}' exceeds the {} byte write limit",
-                rel, MAX_WORKSPACE_FILE_BYTES
-            )));
-        }
-        let full = self.resolve_safe(rel)?;
-        if full.is_dir() {
-            return Err(WorkspaceError::IsDirectory(format!(
-                "Cannot overwrite directory '{}' with a file",
-                rel
-            )));
-        }
+    fn prepare_parent(&self, full: &Path, rel: &str) -> Result<PathBuf, WorkspaceError> {
         let Some(parent) = full.parent() else {
             return Err(WorkspaceError::InvalidPath("invalid target path"));
         };
@@ -300,11 +287,26 @@ impl WorkspaceManager {
                 return Err(WorkspaceError::InvalidPath("path escapes workspace root"));
             }
         }
+        Ok(parent.to_path_buf())
+    }
 
-        let file_name = full
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or(WorkspaceError::InvalidPath("invalid target file name"))?;
+    fn ensure_absent(&self, full: &Path, rel: &str) -> Result<(), WorkspaceError> {
+        match fs::symlink_metadata(full) {
+            Ok(_) => Err(WorkspaceError::AlreadyExists(format!(
+                "Path '{}' already exists",
+                rel
+            ))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(map_io_error(rel, e)),
+        }
+    }
+
+    fn write_temp_file(
+        parent: &Path,
+        file_name: &str,
+        content: &str,
+        rel: &str,
+    ) -> Result<PathBuf, WorkspaceError> {
         let mut last_err = None;
         for _ in 0..8 {
             let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -331,22 +333,191 @@ impl WorkspaceManager {
                 let _ = fs::remove_file(&tmp_path);
                 return Err(map_io_error(rel, e));
             }
-
-            match fs::rename(&tmp_path, &full) {
-                Ok(()) => {
-                    sync_parent_dir(parent);
-                    return Ok(());
-                }
-                Err(e) => {
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(map_io_error(rel, e));
-                }
-            }
+            return Ok(tmp_path);
         }
         Err(map_io_error(
             rel,
             last_err.unwrap_or_else(|| std::io::Error::other("could not allocate temp file")),
         ))
+    }
+
+    /// Atomically writes a workspace file: content is written to a temporary file in the
+    /// same directory, flushed/synchronized, and renamed over the target. If any step fails,
+    /// the original target file is preserved and the temporary file is removed.
+    pub fn write_file(&self, rel: &str, content: &str) -> Result<(), WorkspaceError> {
+        if content.len() > MAX_WORKSPACE_FILE_BYTES {
+            return Err(WorkspaceError::TooLarge(format!(
+                "Content for '{}' exceeds the {} byte write limit",
+                rel, MAX_WORKSPACE_FILE_BYTES
+            )));
+        }
+        let full = self.resolve_safe(rel)?;
+        if full.is_dir() {
+            return Err(WorkspaceError::IsDirectory(format!(
+                "Cannot overwrite directory '{}' with a file",
+                rel
+            )));
+        }
+        let parent = self.prepare_parent(&full, rel)?;
+        let file_name = full
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(WorkspaceError::InvalidPath("invalid target file name"))?;
+        let tmp_path = Self::write_temp_file(&parent, file_name, content, rel)?;
+        match fs::rename(&tmp_path, &full) {
+            Ok(()) => {
+                sync_parent_dir(&parent);
+                Ok(())
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                Err(map_io_error(rel, e))
+            }
+        }
+    }
+
+    /// Creates a new workspace file without ever overwriting an existing path.
+    pub fn write_file_new(&self, rel: &str, content: &str) -> Result<(), WorkspaceError> {
+        if content.len() > MAX_WORKSPACE_FILE_BYTES {
+            return Err(WorkspaceError::TooLarge(format!(
+                "Content for '{}' exceeds the {} byte write limit",
+                rel, MAX_WORKSPACE_FILE_BYTES
+            )));
+        }
+        let full = self.resolve_safe(rel)?;
+        if full.is_dir() {
+            return Err(WorkspaceError::IsDirectory(format!(
+                "Cannot create file at directory '{}'",
+                rel
+            )));
+        }
+        self.ensure_absent(&full, rel)?;
+        let parent = self.prepare_parent(&full, rel)?;
+        let file_name = full
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(WorkspaceError::InvalidPath("invalid target file name"))?;
+        let tmp_path = Self::write_temp_file(&parent, file_name, content, rel)?;
+
+        match fs::hard_link(&tmp_path, &full) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_path);
+                sync_parent_dir(&parent);
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp_path);
+                Err(WorkspaceError::AlreadyExists(format!(
+                    "Path '{}' already exists",
+                    rel
+                )))
+            }
+            Err(_) => {
+                let _ = fs::remove_file(&tmp_path);
+                let mut file = match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&full)
+                {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err(WorkspaceError::AlreadyExists(format!(
+                            "Path '{}' already exists",
+                            rel
+                        )))
+                    }
+                    Err(e) => return Err(map_io_error(rel, e)),
+                };
+                let write_result = file
+                    .write_all(content.as_bytes())
+                    .and_then(|_| file.sync_all());
+                drop(file);
+                if let Err(e) = write_result {
+                    let _ = fs::remove_file(&full);
+                    return Err(map_io_error(rel, e));
+                }
+                sync_parent_dir(&parent);
+                Ok(())
+            }
+        }
+    }
+
+    /// Copies a workspace file to a new path without overwriting an existing target.
+    pub fn duplicate_file(&self, from: &str, to: &str) -> Result<(), WorkspaceError> {
+        let from_full = self.resolve_safe(from)?;
+        let meta = match fs::symlink_metadata(&from_full) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(WorkspaceError::NotFound(format!(
+                    "Path '{}' does not exist",
+                    from
+                )));
+            }
+            Err(e) => return Err(map_io_error(from, e)),
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(WorkspaceError::InvalidPath(
+                "symlinks are not allowed in workspace paths",
+            ));
+        }
+        if meta.is_dir() {
+            return Err(WorkspaceError::IsDirectory(format!(
+                "Cannot duplicate directory '{}' as a file",
+                from
+            )));
+        }
+        if meta.len() > MAX_WORKSPACE_FILE_BYTES as u64 {
+            return Err(WorkspaceError::TooLarge(format!(
+                "File '{}' exceeds the {} byte read limit",
+                from, MAX_WORKSPACE_FILE_BYTES
+            )));
+        }
+        let content = fs::read_to_string(&from_full).map_err(|e| map_io_error(from, e))?;
+        self.write_file_new(to, &content)
+    }
+
+    /// Renames a workspace file or directory without overwriting an existing target.
+    pub fn rename_file(&self, from: &str, to: &str) -> Result<(), WorkspaceError> {
+        let from_full = self.resolve_safe(from)?;
+        let to_full = self.resolve_safe(to)?;
+        let meta = match fs::symlink_metadata(&from_full) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(WorkspaceError::NotFound(format!(
+                    "Path '{}' does not exist",
+                    from
+                )));
+            }
+            Err(e) => return Err(map_io_error(from, e)),
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(WorkspaceError::InvalidPath(
+                "symlinks are not allowed in workspace paths",
+            ));
+        }
+        if from_full == to_full {
+            return Ok(());
+        }
+        if meta.is_dir() && to_full.starts_with(&from_full) {
+            return Err(WorkspaceError::InvalidPath(
+                "cannot move a directory into itself",
+            ));
+        }
+        self.ensure_absent(&to_full, to)?;
+        let to_parent = self.prepare_parent(&to_full, to)?;
+        match fs::rename(&from_full, &to_full) {
+            Ok(()) => {
+                sync_parent_dir(&to_parent);
+                if let Some(from_parent) = from_full.parent() {
+                    sync_parent_dir(from_parent);
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(
+                WorkspaceError::AlreadyExists(format!("Path '{}' already exists", to)),
+            ),
+            Err(e) => Err(map_io_error(to, e)),
+        }
     }
 
     pub fn delete_file(&self, rel: &str) -> Result<(), WorkspaceError> {
@@ -399,6 +570,9 @@ fn map_io_error(rel: &str, err: std::io::Error) -> WorkspaceError {
     match err.kind() {
         std::io::ErrorKind::NotFound => {
             WorkspaceError::NotFound(format!("Path '{}' does not exist", rel))
+        }
+        std::io::ErrorKind::AlreadyExists => {
+            WorkspaceError::AlreadyExists(format!("Path '{}' already exists", rel))
         }
         _ => WorkspaceError::Io(format!("Filesystem error for '{}': {}", rel, err)),
     }

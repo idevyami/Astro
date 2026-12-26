@@ -84,6 +84,20 @@ fn ring_buffer_wrap_and_csv_export() {
     }
     assert_eq!(store.ring_len(), 5);
     assert_eq!(store.total_frames, 12);
+    store.record_dropped(3);
+    assert_eq!(store.dropped_frames, 3);
+
+    let mut capped = TelemetryStore::new(2, 2);
+    capped.start_recording();
+    for i in 0..3u64 {
+        capped.push(TelemetryFrame {
+            timestamp_us: i,
+            channels: vec![i as f32],
+            quaternion: None,
+        });
+    }
+    assert_eq!(capped.recorded_count(), 2);
+    assert_eq!(capped.dropped_frames, 1);
 
     let csv = store.export_csv(&["Set".into(), "Meas".into()]);
     let lines: Vec<&str> = csv.lines().collect();
@@ -121,11 +135,89 @@ fn workspace_blocks_path_traversal_and_seeds_sketches() {
 }
 
 #[test]
+fn workspace_conflict_safe_create_duplicate_and_rename_preserve_targets() {
+    use astro::workspace::WorkspaceError;
+
+    let tmp = std::env::temp_dir().join(format!("astro_test_ws_conflict_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ws = astro::workspace::WorkspaceManager::new(tmp.clone());
+    ws.write_file("source.ino", "source").unwrap();
+    ws.write_file("existing.ino", "keep").unwrap();
+
+    let err = ws.write_file_new("existing.ino", "new").unwrap_err();
+    assert!(matches!(err, WorkspaceError::AlreadyExists(_)));
+    assert_eq!(ws.read_file("existing.ino").unwrap(), "keep");
+
+    let err = ws.duplicate_file("source.ino", "existing.ino").unwrap_err();
+    assert!(matches!(err, WorkspaceError::AlreadyExists(_)));
+    assert_eq!(ws.read_file("existing.ino").unwrap(), "keep");
+    assert_eq!(ws.read_file("source.ino").unwrap(), "source");
+
+    let err = ws.rename_file("source.ino", "existing.ino").unwrap_err();
+    assert!(matches!(err, WorkspaceError::AlreadyExists(_)));
+    assert_eq!(ws.read_file("source.ino").unwrap(), "source");
+    assert_eq!(ws.read_file("existing.ino").unwrap(), "keep");
+
+    ws.duplicate_file("source.ino", "copy.ino").unwrap();
+    assert_eq!(ws.read_file("copy.ino").unwrap(), "source");
+    ws.rename_file("copy.ino", "renamed.ino").unwrap();
+    assert!(ws.read_file("copy.ino").is_err());
+    assert_eq!(ws.read_file("renamed.ino").unwrap(), "source");
+
+    ws.write_file_new("brand_new.ino", "fresh").unwrap();
+    assert_eq!(ws.read_file("brand_new.ino").unwrap(), "fresh");
+
+    ws.write_file("folder/child.ino", "child").unwrap();
+    assert!(ws.rename_file("folder", "folder/nested").is_err());
+    assert_eq!(ws.read_file("folder/child.ino").unwrap(), "child");
+    assert!(matches!(
+        ws.rename_file("missing.ino", "missing.ino").unwrap_err(),
+        WorkspaceError::NotFound(_)
+    ));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn boards_and_ai_skills_are_populated() {
     assert!(astro::toolchain::supported_boards().len() >= 6);
     assert!(astro::toolchain::curated_robotics_libraries().len() >= 18);
     assert!(astro::ai::built_in_skills().len() >= 8);
     assert!(astro::ai::unified_system_prompt().contains("ASTRO Agent"));
+}
+
+#[test]
+fn toolchain_core_catalog_covers_all_supported_boards() {
+    use astro::toolchain::{board_core_index_url, supported_board_cores, supported_boards};
+
+    let cores = supported_board_cores();
+    for board in supported_boards() {
+        let mut parts = board.fqbn.split(':');
+        let core_id = format!(
+            "{}:{}",
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default()
+        );
+        assert!(
+            cores.iter().any(|c| c.id == core_id),
+            "missing core {} for board {}",
+            core_id,
+            board.id
+        );
+    }
+    assert!(board_core_index_url("esp32:esp32")
+        .unwrap()
+        .contains("package_esp32_index.json"));
+    assert!(board_core_index_url("teensy:avr")
+        .unwrap()
+        .contains("package_teensy_index.json"));
+    assert!(board_core_index_url("rp2040:rp2040")
+        .unwrap()
+        .contains("package_rp2040_index.json"));
+    assert!(board_core_index_url("STMicroelectronics:stm32")
+        .unwrap()
+        .contains("package_stmicroelectronics_index.json"));
+    assert!(board_core_index_url("unknown:core").is_none());
 }
 
 #[test]
@@ -239,6 +331,7 @@ async fn server_rejects_invalid_sketch_paths_and_missing_upload_port() {
         channel_names: vec!["Set".into(), "Meas".into()],
         sim_params,
         build_lock: build_lock.clone(),
+        build_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         approvals: Arc::new(astro::security::ApprovalManager::new()),
     };
 
@@ -720,6 +813,7 @@ async fn server_validates_install_and_ota_inputs_and_enforces_build_lock() {
         channel_names: vec!["Set".into()],
         sim_params,
         build_lock: build_lock.clone(),
+        build_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         approvals: Arc::new(astro::security::ApprovalManager::new()),
     };
 
@@ -1084,6 +1178,7 @@ async fn server_enforces_fqbn_port_udp_and_4mib_body_limit() {
         channel_names: vec!["Set".into()],
         sim_params,
         build_lock: Arc::new(Mutex::new(())),
+        build_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         approvals: Arc::new(astro::security::ApprovalManager::new()),
     };
 
@@ -1206,6 +1301,7 @@ async fn ws_console_survives_lagged_burst_without_disconnecting() {
         channel_names: vec!["Set".into()],
         sim_params,
         build_lock: Arc::new(Mutex::new(())),
+        build_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         approvals: Arc::new(astro::security::ApprovalManager::new()),
     };
 
@@ -2001,6 +2097,7 @@ fn make_test_state(tmp: &std::path::Path) -> astro::server::AppState {
         channel_names: vec!["Set".into(), "Meas".into()],
         sim_params,
         build_lock: Arc::new(Mutex::new(())),
+        build_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         approvals: Arc::new(astro::security::ApprovalManager::new()),
     }
 }
@@ -2322,6 +2419,241 @@ async fn server_enforces_approval_binding_host_origin_and_headers() {
         .await
         .unwrap();
     assert_eq!(bad_diag.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn server_file_transfer_endpoints_preserve_targets_and_require_approval() {
+    let tmp = std::env::temp_dir().join(format!("astro_test_http_files_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("source.ino"), "source").unwrap();
+    std::fs::write(tmp.join("existing.ino"), "keep").unwrap();
+
+    let app = astro::server::build_router(make_test_state(&tmp));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", addr);
+
+    let no_approval = client
+        .post(format!("{}/api/file/rename", base))
+        .json(&serde_json::json!({ "from": "source.ino", "to": "existing.ino" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_approval.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let token = request_test_approval(
+        &client,
+        &base,
+        "rename_file",
+        "source.ino",
+        serde_json::json!({ "to": "existing.ino" }),
+    )
+    .await;
+    let rename_conflict = client
+        .post(format!("{}/api/file/rename", base))
+        .header("x-astro-approval", &token)
+        .json(&serde_json::json!({ "from": "source.ino", "to": "existing.ino" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rename_conflict.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("source.ino")).unwrap(),
+        "source"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("existing.ino")).unwrap(),
+        "keep"
+    );
+
+    let token = request_test_approval(
+        &client,
+        &base,
+        "rename_file",
+        "source.ino",
+        serde_json::json!({ "to": "renamed.ino" }),
+    )
+    .await;
+    let rename_ok = client
+        .post(format!("{}/api/file/rename", base))
+        .header("x-astro-approval", &token)
+        .json(&serde_json::json!({ "from": "source.ino", "to": "renamed.ino" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rename_ok.status(), reqwest::StatusCode::OK);
+    assert!(!tmp.join("source.ino").exists());
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("renamed.ino")).unwrap(),
+        "source"
+    );
+
+    let token = request_test_approval(
+        &client,
+        &base,
+        "duplicate_file",
+        "renamed.ino",
+        serde_json::json!({ "to": "existing.ino" }),
+    )
+    .await;
+    let duplicate_conflict = client
+        .post(format!("{}/api/file/duplicate", base))
+        .header("x-astro-approval", &token)
+        .json(&serde_json::json!({ "from": "renamed.ino", "to": "existing.ino" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate_conflict.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("existing.ino")).unwrap(),
+        "keep"
+    );
+
+    let token = request_test_approval(
+        &client,
+        &base,
+        "duplicate_file",
+        "renamed.ino",
+        serde_json::json!({ "to": "copy.ino" }),
+    )
+    .await;
+    let duplicate_ok = client
+        .post(format!("{}/api/file/duplicate", base))
+        .header("x-astro-approval", &token)
+        .json(&serde_json::json!({ "from": "renamed.ino", "to": "copy.ino" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate_ok.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("copy.ino")).unwrap(),
+        "source"
+    );
+
+    let token = request_test_approval(
+        &client,
+        &base,
+        "write_file",
+        "existing.ino",
+        serde_json::json!({ "content": "new", "create_only": true }),
+    )
+    .await;
+    let create_conflict = client
+        .post(format!("{}/api/file", base))
+        .header("x-astro-approval", &token)
+        .json(&serde_json::json!({
+            "path": "existing.ino",
+            "content": "new",
+            "create_only": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_conflict.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("existing.ino")).unwrap(),
+        "keep"
+    );
+
+    let token = request_test_approval(
+        &client,
+        &base,
+        "write_file",
+        "new.ino",
+        serde_json::json!({ "content": "fresh", "create_only": true }),
+    )
+    .await;
+    let create_ok = client
+        .post(format!("{}/api/file", base))
+        .header("x-astro-approval", &token)
+        .json(&serde_json::json!({
+            "path": "new.ino",
+            "content": "fresh",
+            "create_only": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_ok.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("new.ino")).unwrap(),
+        "fresh"
+    );
+
+    let unknown_api = client
+        .get(format!("{}/api/does-not-exist", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown_api.status(), reqwest::StatusCode::NOT_FOUND);
+    let unknown_ws = client
+        .get(format!("{}/ws/does-not-exist", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown_ws.status(), reqwest::StatusCode::NOT_FOUND);
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn server_build_cancel_and_status_dropped_frames() {
+    let tmp = std::env::temp_dir().join(format!("astro_test_http_cancel_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let state = make_test_state(&tmp);
+    let build_lock = state.build_lock.clone();
+    let build_cancel = state.build_cancel.clone();
+    state.store.lock().await.record_dropped(7);
+    let app = astro::server::build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", addr);
+
+    let status: serde_json::Value = client
+        .get(format!("{}/api/status", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["dropped_frames"], 7);
+    assert!(status["boards"].as_array().unwrap().len() >= 8);
+
+    let idle = client
+        .post(format!("{}/api/build/cancel", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(idle.status(), reqwest::StatusCode::OK);
+    let idle_body: serde_json::Value = idle.json().await.unwrap();
+    assert_eq!(idle_body["cancelled"], false);
+    assert!(!build_cancel.load(std::sync::atomic::Ordering::SeqCst));
+
+    let _held = build_lock.lock().await;
+    let active = client
+        .post(format!("{}/api/build/cancel", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(active.status(), reqwest::StatusCode::OK);
+    let active_body: serde_json::Value = active.json().await.unwrap();
+    assert_eq!(active_body["cancelled"], true);
+    assert!(build_cancel.load(std::sync::atomic::Ordering::SeqCst));
+    drop(_held);
 
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&tmp);

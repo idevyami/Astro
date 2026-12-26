@@ -25,10 +25,10 @@
 | Rust formatting | `cargo fmt --all -- --check` | PASS | Clean exit |
 | Rust check | `cargo check --locked` | PASS | Finished dev profile |
 | Rust lint | `cargo clippy --all-targets --locked -- -D warnings` | PASS | Clean exit |
-| Rust tests | `cargo test --all-targets --locked` | PASS | 57 passed (12 unit + 45 integration) |
+| Rust tests | `cargo test --all-targets --locked` | PASS | 63 passed (14 unit + 49 integration) |
 | Web unit tests | `cd web && npm test` | PASS | 96 passed |
 | Web production build | `cd web && npm run build` | PASS | `tsc --noEmit && vite build` succeeded |
-| Release build | `cargo build --release --locked` | PASS | `target/release/astro.exe` = 9,975,296 bytes (9.51 MiB / 9.98 MB) |
+| Release build | `cargo build --release --locked` | PASS | `target/release/astro.exe` = 10,054,144 bytes (9.59 MiB / 10.05 MB) |
 | Release binary version | `./target/release/astro.exe --version` | PASS | `astro 1.0.0` |
 | Version consistency | `Cargo.toml`, `web/package.json`, `web/package-lock.json`, binary, MCP `serverInfo` | PASS | All report `1.0.0` |
 | Workflow YAML syntax | Python `yaml.safe_load` on CI and Release workflows | PASS | Both parsed cleanly |
@@ -51,6 +51,12 @@
 | Auth via `X-Astro-Token` | PASS | HTTP 200 |
 | Auth via `?token=` query | PASS | HTTP 200 |
 | Approval enforcement | PASS | `POST /api/file` without grant -> HTTP 403 `approval_required`; with grant -> HTTP 200; reused grant -> HTTP 403 `approval_invalid` |
+| Conflict-safe file operations | PASS | Runtime rename/duplicate/create-only conflicts -> HTTP 409 with source and target preserved; integration tests |
+| Build cancellation | PASS | Live AVR compile cancelled via `POST /api/build/cancel` (`error_kind: cancelled`); subsequent compile succeeded |
+| Unknown API/WS paths | PASS | Runtime `GET /api/does-not-exist` and `/ws/does-not-exist` -> HTTP 404 |
+| Toolchain core catalog | PASS | `/api/toolchain/cores` returned ESP32, AVR, Teensy, RP2040, STM32; AVR marked installed |
+| Custom library install env override | PASS | Runtime missing ZIP failed with file-not-found, not `disabled by default` |
+| AVR compile through server | PASS | `blink.ino` for `arduino:avr:uno` compiled successfully in 4,475 ms |
 | Non-loopback bind auto-token | PASS | `--host 0.0.0.0` printed generated 64-char token to stderr; no token -> HTTP 401; generated token -> HTTP 200 |
 | Invalid auth token | PASS | `--auth-token short` -> exit 2 with validation message |
 | Invalid bind host | PASS | `--host not-an-ip` -> exit 2 with validation message |
@@ -60,7 +66,7 @@
 | MCP default upload denial | PASS | `upload_sketch` without `--mcp-allow-upload` -> `isError: true`, disabled message |
 | MCP opt-in write | PASS | `--mcp-allow-write` saved `mcp.ino` |
 | MCP argument validation | PASS | Non-object arguments and missing `serial_log` rejected with `isError: true` |
-| Embedded frontend assets | PASS | Served `/` and `/assets/circuit-lab-HMz8KpV-.js` SHA-256 match `web/dist` |
+| Embedded frontend assets | PASS | Served `/` with `btn-build-cancel` and `index-BaDUz4Ah.js`; served asset SHA-256 matches `web/dist` (`index-BaDUz4Ah.js` `ebd928a7…`, `circuit-lab-HMz8KpV-.js` `0057dc3b…`) |
 | Windows release packaging | PASS | `astro-windows-x86_64.zip` + SHA-256; extracted binary reports `astro 1.0.0` |
 | Unix tar packaging command | PASS | `tar -czf` simulation with `astro.exe`, `README.md`, `LICENSE`; checksum and extraction verified |
 | Release workflow execution | NOT TESTED | No tag pushed and no release published |
@@ -79,7 +85,12 @@
 | Approval TTL and pending cap | PASS | Unit tests (`APPROVAL_TTL_SECS = 120`, `MAX_PENDING_APPROVALS = 256`) |
 | MCP least privilege and input validation | PASS | Runtime MCP tests; integration tests |
 | Workspace path/symlink/size/atomic-write protections | PASS | Integration tests |
-| Toolchain bounded output, timeout, kill cleanup, validators | PASS | Unit/integration tests |
+| Conflict-safe create/duplicate/rename | PASS | Integration tests; HTTP 409 preserves source and target |
+| Build cancellation | PASS | Unit/integration tests; `POST /api/build/cancel` |
+| Unknown API/WS paths return 404 | PASS | Integration test |
+| Toolchain bounded output, timeout, cancellation, kill cleanup, validators | PASS | Unit/integration tests |
+| Toolchain core catalog covers all supported boards | PASS | Integration test; Pico/STM32 URLs included |
+| Custom library install env override | PASS | Unit test for child env; code review |
 | AI model/key/base-URL validation and approval flags | PASS | Integration tests; expanded metadata endpoint blocking |
 | WebSocket 64 KiB caps and command allowlist | PASS | Telemetry and console sockets capped; raw serial writes rejected over WS |
 | Build/OTA abort on failed dirty save | PASS | Frontend code review; `npm run build` |

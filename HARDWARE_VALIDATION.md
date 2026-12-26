@@ -93,7 +93,7 @@ supported board is attached.
 
 | Check | Status | Evidence |
 | :--- | :--- | :--- |
-| Rust unit + integration tests | SIMULATED ONLY | `cargo test --all-targets --locked`: 57 passed (12 unit + 45 integration) |
+| Rust unit + integration tests | SIMULATED ONLY | `cargo test --all-targets --locked`: 63 passed (14 unit + 49 integration) |
 | Web unit tests | SIMULATED ONLY | `cd web && npm test`: 96 passed |
 | Built-in 1 kHz simulator | SIMULATED ONLY | `astro --demo`; `/api/status` reports `SIMULATOR (1000 Hz)` |
 | COBS + CRC-16 wire benchmark | SIMULATED ONLY | `astro --bench`: 1,000,000 packets in 0.672 s; 1,487,437 packets/sec; 73.76 MiB/sec |
@@ -104,12 +104,14 @@ supported board is attached.
 ### Tools
 
 - Rust stable toolchain and Node.js 20+/22+ for building ASTRO.
-- `arduino-cli` on `PATH` with the target board core installed:
+- `arduino-cli` on `PATH` with the target board core installed. ASTRO's
+  Toolchain Manager adds the official board-manager URL automatically for
+  ESP32, Teensy, RP2040, and STM32; manual CLI installs can use:
   - `arduino-cli core install esp32:esp32`
   - `arduino-cli core install arduino:avr`
-  - `arduino-cli core install teensy:avr` (after adding the Teensy board manager URL)
-  - `arduino-cli core install rp2040:rp2040` (after adding the RP2040 board manager URL)
-  - `arduino-cli core install STMicroelectronics:stm32` (after adding the STM32 board manager URL)
+  - `arduino-cli core install teensy:avr --additional-urls https://www.pjrc.com/teensy/package_teensy_index.json`
+  - `arduino-cli core install rp2040:rp2040 --additional-urls https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`
+  - `arduino-cli core install STMicroelectronics:stm32 --additional-urls https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json`
 - A data-capable USB cable for the target board.
 - Optional USB-UART adapter (CH340, CP2102, FTDI) if the board lacks native USB.
 - Optional external sensors/actuators only after the basic blink/telemetry test

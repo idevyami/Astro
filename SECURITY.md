@@ -51,7 +51,7 @@ explicit opt-in for remote access, workspace mutation, and hardware flashing.
 Mutating and hardware-affecting HTTP endpoints require an approval grant in the
 `X-Astro-Approval` header:
 
-- File write and delete
+- File write (including create-only), delete, rename, and duplicate
 - Sketch upload and OTA upload
 - Library install, custom library install, and board core install
 - Serial and UDP connect
@@ -101,6 +101,9 @@ by default:
   the final canonical path must remain inside the workspace root.
 - Reads and writes are capped at 2 MiB per file. Writes use a temporary file,
   flush/sync, and atomic rename so a failed write preserves the original file.
+- Create-only writes, duplicates, and renames refuse to overwrite an existing
+  target (HTTP 409) and preserve both source and target on conflict. Renames
+  reject moving a directory into itself.
 - Directory walks are bounded by depth and entry count; symlinks are skipped.
   Deleting the workspace root is refused.
 
@@ -110,8 +113,15 @@ by default:
   library names, ZIP paths, serial ports, and OTA hostnames are validated before
   invocation.
 - Child stdout and stderr are capped at 2 MiB each. Commands run with a timeout;
-  on timeout or completion the child is killed and waited on, and
-  `kill_on_drop` is enabled.
+  on timeout, cancellation, or completion the child is killed and waited on, and
+  `kill_on_drop` is enabled. `POST /api/build/cancel` sets a cancellation flag
+  for the active compile, upload, OTA, or install operation (auth and same-origin
+  checks still apply).
+- Custom Git/ZIP library installs set `ARDUINO_LIBRARY_ENABLE_UNSAFE_INSTALL=true`
+  only for the explicitly approved `arduino-cli lib install` child process; the
+  user's global `arduino-cli` configuration is not modified.
+- Board core installs add the official board-manager index URLs for ESP32,
+  Teensy, RP2040 Pico, and STM32 automatically for the install command.
 - `arduino-cli` detection and serial port enumeration are cached briefly to
   avoid repeated process spawns.
 

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -78,6 +79,19 @@ fn invalid_input_result(message: String) -> BuildResult {
         stderr: message,
         duration_ms: 0,
         error_kind: Some("invalid_input".to_string()),
+        memory: None,
+    }
+}
+
+fn cancelled_result(command: String, start: Instant) -> BuildResult {
+    BuildResult {
+        success: false,
+        toolchain_found: true,
+        command,
+        stdout: String::new(),
+        stderr: "Operation cancelled by user.".to_string(),
+        duration_ms: start.elapsed().as_millis() as u64,
+        error_kind: Some("cancelled".to_string()),
         memory: None,
     }
 }
@@ -259,6 +273,7 @@ pub async fn search_libraries(query: &str) -> Result<Vec<LibraryInfo>, String> {
         }
         BoundedError::Spawn(e) => format!("Failed to launch arduino-cli: {}", e),
         BoundedError::Timeout => "arduino-cli library search timed out.".to_string(),
+        BoundedError::Cancelled => "arduino-cli library search was cancelled.".to_string(),
         BoundedError::Wait(e) => format!("Failed while waiting for arduino-cli: {}", e),
     })?;
 
@@ -523,16 +538,28 @@ pub fn validate_ota_host(host: &str) -> Result<&str, String> {
 }
 
 pub async fn install_library(name: &str) -> BuildResult {
+    install_library_cancellable(name, None).await
+}
+
+pub async fn install_library_cancellable(name: &str, cancel: Option<&AtomicBool>) -> BuildResult {
     let start = Instant::now();
     let clean = match validate_library_name(name) {
         Ok(n) => n,
         Err(e) => return invalid_input_result(e),
     };
     let cmd_str = format!("arduino-cli lib install \"{}\"", clean);
-    run_cli_cmd(&["lib", "install", clean], cmd_str, start).await
+    run_cli_cmd_cancellable(&["lib", "install", clean], cmd_str, start, 180, cancel).await
 }
 
 pub async fn install_library_custom(kind: &str, source: &str) -> BuildResult {
+    install_library_custom_cancellable(kind, source, None).await
+}
+
+pub async fn install_library_custom_cancellable(
+    kind: &str,
+    source: &str,
+    cancel: Option<&AtomicBool>,
+) -> BuildResult {
     let start = Instant::now();
     let (clean_kind, clean_source) = match validate_custom_library(kind, source) {
         Ok(pair) => pair,
@@ -544,7 +571,15 @@ pub async fn install_library_custom(kind: &str, source: &str) -> BuildResult {
         "--git-url"
     };
     let cmd_str = format!("arduino-cli lib install {} \"{}\"", flag, clean_source);
-    run_cli_cmd(&["lib", "install", flag, clean_source], cmd_str, start).await
+    run_cli_cmd_with_timeout_env_cancel(
+        &["lib", "install", flag, clean_source],
+        cmd_str,
+        start,
+        180,
+        &[("ARDUINO_LIBRARY_ENABLE_UNSAFE_INSTALL", "true")],
+        cancel,
+    )
+    .await
 }
 
 pub fn parse_memory_usage(stdout: &str) -> Option<BuildMemoryUsage> {
@@ -692,9 +727,11 @@ struct BoundedOutput {
     stderr_truncated: bool,
 }
 
+#[derive(Debug)]
 enum BoundedError {
     Spawn(std::io::Error),
     Timeout,
+    Cancelled,
     Wait(std::io::Error),
 }
 
@@ -722,15 +759,27 @@ async fn read_capped<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> (Vec<
     (out, truncated)
 }
 
-/// Runs an external program with a hard timeout, bounded stdout/stderr capture, and
-/// child-process cleanup on timeout or cancellation.
-async fn run_command_bounded(
+async fn wait_for_cancel(flag: &AtomicBool) {
+    while !flag.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Runs an external program with a hard timeout, bounded stdout/stderr capture, optional
+/// environment overrides, and child-process cleanup on timeout or cancellation.
+async fn run_command_bounded_with_options(
     program: &str,
     args: &[&str],
     timeout_secs: u64,
+    env: &[(&str, &str)],
+    cancel: Option<&AtomicBool>,
 ) -> Result<BoundedOutput, BoundedError> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(BoundedError::Cancelled);
+    }
     let mut cmd = Command::new(program);
     cmd.args(args)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -745,15 +794,28 @@ async fn run_command_bounded(
         .take()
         .ok_or_else(|| BoundedError::Spawn(std::io::Error::other("missing stderr pipe")))?;
 
-    let result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+    let work = async {
         let (status, out, err) = tokio::join!(
             child.wait(),
             read_capped(stdout, MAX_CLI_OUTPUT_BYTES),
             read_capped(stderr, MAX_CLI_OUTPUT_BYTES)
         );
         (status, out, err)
-    })
-    .await;
+    };
+
+    let result = match cancel {
+        Some(flag) => {
+            tokio::select! {
+                res = tokio::time::timeout(Duration::from_secs(timeout_secs), work) => res,
+                _ = wait_for_cancel(flag) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return Err(BoundedError::Cancelled);
+                }
+            }
+        }
+        None => tokio::time::timeout(Duration::from_secs(timeout_secs), work).await,
+    };
 
     match result {
         Ok((Ok(status), (out, out_trunc), (err, err_trunc))) => Ok(BoundedOutput {
@@ -770,6 +832,14 @@ async fn run_command_bounded(
             Err(BoundedError::Timeout)
         }
     }
+}
+
+async fn run_command_bounded(
+    program: &str,
+    args: &[&str],
+    timeout_secs: u64,
+) -> Result<BoundedOutput, BoundedError> {
+    run_command_bounded_with_options(program, args, timeout_secs, &[], None).await
 }
 
 fn classify_cli_failure(stderr: &str, stdout: &str, args: &[&str]) -> &'static str {
@@ -792,13 +862,15 @@ fn classify_cli_failure(stderr: &str, stdout: &str, args: &[&str]) -> &'static s
     }
 }
 
-async fn run_cli_cmd_with_timeout(
+async fn run_cli_cmd_with_timeout_env_cancel(
     args: &[&str],
     cmd_str: String,
     start: Instant,
     timeout_secs: u64,
+    env: &[(&str, &str)],
+    cancel: Option<&AtomicBool>,
 ) -> BuildResult {
-    match run_command_bounded("arduino-cli", args, timeout_secs).await {
+    match run_command_bounded_with_options("arduino-cli", args, timeout_secs, env, cancel).await {
         Ok(out) => {
             let mut stdout = out.stdout;
             let mut stderr = out.stderr;
@@ -872,6 +944,16 @@ async fn run_cli_cmd_with_timeout(
             error_kind: Some("timeout".to_string()),
             memory: None,
         },
+        Err(BoundedError::Cancelled) => BuildResult {
+            success: false,
+            toolchain_found: true,
+            command: cmd_str,
+            stdout: String::new(),
+            stderr: "Operation cancelled by user.".to_string(),
+            duration_ms: start.elapsed().as_millis() as u64,
+            error_kind: Some("cancelled".to_string()),
+            memory: None,
+        },
         Err(BoundedError::Wait(e)) => BuildResult {
             success: false,
             toolchain_found: true,
@@ -885,12 +967,18 @@ async fn run_cli_cmd_with_timeout(
     }
 }
 
-async fn run_cli_cmd(args: &[&str], cmd_str: String, start: Instant) -> BuildResult {
-    run_cli_cmd_with_timeout(args, cmd_str, start, 180).await
+async fn run_cli_cmd_cancellable(
+    args: &[&str],
+    cmd_str: String,
+    start: Instant,
+    timeout_secs: u64,
+    cancel: Option<&AtomicBool>,
+) -> BuildResult {
+    run_cli_cmd_with_timeout_env_cancel(args, cmd_str, start, timeout_secs, &[], cancel).await
 }
 
-pub async fn list_board_cores() -> Vec<CoreStatus> {
-    let mut cores = vec![
+pub fn supported_board_cores() -> Vec<CoreStatus> {
+    vec![
         CoreStatus {
             id: "esp32:esp32".into(),
             name: "Espressif ESP32 Core".into(),
@@ -912,7 +1000,39 @@ pub async fn list_board_cores() -> Vec<CoreStatus> {
             installed: false,
             version: "—".into(),
         },
-    ];
+        CoreStatus {
+            id: "rp2040:rp2040".into(),
+            name: "Raspberry Pi Pico / RP2040".into(),
+            boards: "Raspberry Pi Pico, Pico W, RP2040 boards".into(),
+            installed: false,
+            version: "—".into(),
+        },
+        CoreStatus {
+            id: "STMicroelectronics:stm32".into(),
+            name: "STM32duino (STMicroelectronics)".into(),
+            boards: "STM32F103 Blue Pill, Nucleo, Discovery".into(),
+            installed: false,
+            version: "—".into(),
+        },
+    ]
+}
+
+pub fn board_core_index_url(core_id: &str) -> Option<&'static str> {
+    match core_id {
+        "esp32:esp32" => Some("https://espressif.github.io/arduino-esp32/package_esp32_index.json"),
+        "teensy:avr" => Some("https://www.pjrc.com/teensy/package_teensy_index.json"),
+        "rp2040:rp2040" => Some(
+            "https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json",
+        ),
+        "STMicroelectronics:stm32" => Some(
+            "https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json",
+        ),
+        _ => None,
+    }
+}
+
+pub async fn list_board_cores() -> Vec<CoreStatus> {
+    let mut cores = supported_board_cores();
 
     if let Ok(out) =
         run_command_bounded("arduino-cli", &["core", "list", "--format", "json"], 10).await
@@ -943,43 +1063,84 @@ pub async fn list_board_cores() -> Vec<CoreStatus> {
 }
 
 pub async fn install_board_core(core_id: &str) -> BuildResult {
+    install_board_core_cancellable(core_id, None).await
+}
+
+pub async fn install_board_core_cancellable(
+    core_id: &str,
+    cancel: Option<&AtomicBool>,
+) -> BuildResult {
     let start = Instant::now();
     let clean_core = match validate_core_id(core_id) {
         Ok(c) => c,
         Err(e) => return invalid_input_result(e),
     };
-    let extra_url = match clean_core {
-        "esp32:esp32" => Some("https://espressif.github.io/arduino-esp32/package_esp32_index.json"),
-        "teensy:avr" => Some("https://www.pjrc.com/teensy/package_teensy_index.json"),
-        _ => None,
-    };
+    let extra_url = board_core_index_url(clean_core);
 
     if let Some(url) = extra_url {
-        let _ = run_command_bounded(
-            "arduino-cli",
-            &["core", "update-index", "--additional-urls", url],
-            60,
-        )
-        .await;
+        if matches!(
+            run_command_bounded_with_options(
+                "arduino-cli",
+                &["core", "update-index", "--additional-urls", url],
+                60,
+                &[],
+                cancel,
+            )
+            .await,
+            Err(BoundedError::Cancelled)
+        ) {
+            return cancelled_result(
+                format!("arduino-cli core update-index --additional-urls {}", url),
+                start,
+            );
+        }
         let cmd_str = format!(
             "arduino-cli core install {} --additional-urls {}",
             clean_core, url
         );
-        return run_cli_cmd_with_timeout(
+        return run_cli_cmd_cancellable(
             &["core", "install", clean_core, "--additional-urls", url],
             cmd_str,
             start,
             300,
+            cancel,
         )
         .await;
     }
 
-    let _ = run_command_bounded("arduino-cli", &["core", "update-index"], 60).await;
+    if matches!(
+        run_command_bounded_with_options(
+            "arduino-cli",
+            &["core", "update-index"],
+            60,
+            &[],
+            cancel,
+        )
+        .await,
+        Err(BoundedError::Cancelled)
+    ) {
+        return cancelled_result("arduino-cli core update-index".to_string(), start);
+    }
     let cmd_str = format!("arduino-cli core install {}", clean_core);
-    run_cli_cmd_with_timeout(&["core", "install", clean_core], cmd_str, start, 300).await
+    run_cli_cmd_cancellable(
+        &["core", "install", clean_core],
+        cmd_str,
+        start,
+        300,
+        cancel,
+    )
+    .await
 }
 
 pub async fn compile_sketch(sketch_dir: &Path, fqbn: &str) -> BuildResult {
+    compile_sketch_cancellable(sketch_dir, fqbn, None).await
+}
+
+pub async fn compile_sketch_cancellable(
+    sketch_dir: &Path,
+    fqbn: &str,
+    cancel: Option<&AtomicBool>,
+) -> BuildResult {
     let start = Instant::now();
     let fqbn = match validate_fqbn(fqbn) {
         Ok(f) => f,
@@ -998,7 +1159,7 @@ pub async fn compile_sketch(sketch_dir: &Path, fqbn: &str) -> BuildResult {
         "arduino-cli compile --fqbn {} --output-dir {} {}",
         fqbn, build_str, dir_str
     );
-    let mut res = run_cli_cmd(
+    let mut res = run_cli_cmd_cancellable(
         &[
             "compile",
             "--fqbn",
@@ -1009,9 +1170,11 @@ pub async fn compile_sketch(sketch_dir: &Path, fqbn: &str) -> BuildResult {
         ],
         cmd_str,
         start,
+        180,
+        cancel,
     )
     .await;
-    if !res.success && res.toolchain_found {
+    if !res.success && res.toolchain_found && res.error_kind.as_deref() != Some("cancelled") {
         res.stderr = enhance_cli_error(&res.stderr, &res.stdout, Some(fqbn), false);
     } else if res.success {
         enrich_build_memory(&mut res, sketch_dir, fqbn);
@@ -1020,6 +1183,15 @@ pub async fn compile_sketch(sketch_dir: &Path, fqbn: &str) -> BuildResult {
 }
 
 pub async fn upload_sketch(sketch_dir: &Path, fqbn: &str, port: &str) -> BuildResult {
+    upload_sketch_cancellable(sketch_dir, fqbn, port, None).await
+}
+
+pub async fn upload_sketch_cancellable(
+    sketch_dir: &Path,
+    fqbn: &str,
+    port: &str,
+    cancel: Option<&AtomicBool>,
+) -> BuildResult {
     let start = Instant::now();
     let fqbn = match validate_fqbn(fqbn) {
         Ok(f) => f,
@@ -1042,7 +1214,7 @@ pub async fn upload_sketch(sketch_dir: &Path, fqbn: &str, port: &str) -> BuildRe
         "arduino-cli compile --upload -p {} --fqbn {} --output-dir {} {}",
         port, fqbn, build_str, dir_str
     );
-    let mut res = run_cli_cmd(
+    let mut res = run_cli_cmd_cancellable(
         &[
             "compile",
             "--upload",
@@ -1056,9 +1228,11 @@ pub async fn upload_sketch(sketch_dir: &Path, fqbn: &str, port: &str) -> BuildRe
         ],
         cmd_str,
         start,
+        180,
+        cancel,
     )
     .await;
-    if !res.success && res.toolchain_found {
+    if !res.success && res.toolchain_found && res.error_kind.as_deref() != Some("cancelled") {
         res.stderr = enhance_cli_error(&res.stderr, &res.stdout, Some(fqbn), false);
     } else if res.success {
         enrich_build_memory(&mut res, sketch_dir, fqbn);
@@ -1067,6 +1241,15 @@ pub async fn upload_sketch(sketch_dir: &Path, fqbn: &str, port: &str) -> BuildRe
 }
 
 pub async fn upload_sketch_ota(sketch_dir: &Path, fqbn: &str, host_ip: &str) -> BuildResult {
+    upload_sketch_ota_cancellable(sketch_dir, fqbn, host_ip, None).await
+}
+
+pub async fn upload_sketch_ota_cancellable(
+    sketch_dir: &Path,
+    fqbn: &str,
+    host_ip: &str,
+    cancel: Option<&AtomicBool>,
+) -> BuildResult {
     let start = Instant::now();
     let fqbn = match validate_fqbn(fqbn) {
         Ok(f) => f,
@@ -1089,7 +1272,7 @@ pub async fn upload_sketch_ota(sketch_dir: &Path, fqbn: &str, host_ip: &str) -> 
         "arduino-cli compile --upload --protocol network -p {} --fqbn {} --output-dir {} {}",
         host_ip, fqbn, build_str, dir_str
     );
-    let mut res = run_cli_cmd(
+    let mut res = run_cli_cmd_cancellable(
         &[
             "compile",
             "--upload",
@@ -1105,9 +1288,11 @@ pub async fn upload_sketch_ota(sketch_dir: &Path, fqbn: &str, host_ip: &str) -> 
         ],
         cmd_str,
         start,
+        180,
+        cancel,
     )
     .await;
-    if !res.success && res.toolchain_found {
+    if !res.success && res.toolchain_found && res.error_kind.as_deref() != Some("cancelled") {
         res.stderr = enhance_cli_error(&res.stderr, &res.stdout, Some(fqbn), true);
     } else if res.success {
         enrich_build_memory(&mut res, sketch_dir, fqbn);
@@ -1499,6 +1684,51 @@ mod tests {
             "timeout took too long: {:?}",
             start.elapsed()
         );
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_cancels_and_kills_child() {
+        #[cfg(windows)]
+        let (program, args) = ("cmd", vec!["/C", "ping -n 6 127.0.0.1 > nul"]);
+        #[cfg(not(windows))]
+        let (program, args) = ("sh", vec!["-c", "sleep 5"]);
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let flag2 = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            flag2.store(true, Ordering::SeqCst);
+        });
+        let start = Instant::now();
+        let result =
+            run_command_bounded_with_options(program, &args, 10, &[], Some(flag.as_ref())).await;
+        assert!(
+            matches!(result, Err(BoundedError::Cancelled)),
+            "expected cancellation result"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "cancellation took too long: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_passes_env_overrides() {
+        #[cfg(windows)]
+        let (program, args) = ("cmd", vec!["/C", "echo %ASTRO_TEST_ENV%"]);
+        #[cfg(not(windows))]
+        let (program, args) = ("sh", vec!["-c", "printf %s \"$ASTRO_TEST_ENV\""]);
+        let out = run_command_bounded_with_options(
+            program,
+            &args,
+            5,
+            &[("ASTRO_TEST_ENV", "astro-ok")],
+            None,
+        )
+        .await
+        .expect("command should succeed");
+        assert!(out.status.success());
+        assert!(out.stdout.contains("astro-ok"));
     }
 
     #[tokio::test]
