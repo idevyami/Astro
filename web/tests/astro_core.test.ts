@@ -3010,3 +3010,116 @@ test("AI Copilot Pro v16: Deterministic Context Compaction & Cumulative Session 
   assert.ok(stats.avgLatencyMs > 400);
   assert.ok(stats.totalTokens > 100);
 });
+
+test("security_client: extracts URL tokens, builds approval requests, and sends approval headers", async () => {
+  const {
+    appendTokenToWsUrl,
+    approvedFetch,
+    authHeaders,
+    buildApprovalRequest,
+    extractTokenFromUrl,
+    readApiError,
+    requestApproval,
+  } = await import("../src/security_client");
+
+  const extracted = extractTokenFromUrl("?token=abc123&view=code");
+  assert.equal(extracted.token, "abc123");
+  assert.equal(extracted.cleanSearch, "?view=code");
+  assert.equal(extractTokenFromUrl("?view=code").token, null);
+  assert.equal(extractTokenFromUrl("").cleanSearch, "");
+
+  const spec = buildApprovalRequest("write_file", "sketch/main.ino", { content: "void setup(){}" });
+  assert.equal(spec.operation, "write_file");
+  assert.equal(spec.target, "sketch/main.ino");
+  assert.deepEqual(spec.params, { content: "void setup(){}" });
+
+  assert.deepEqual(authHeaders("tok"), { Authorization: "Bearer tok" });
+  assert.deepEqual(authHeaders(null), {});
+  assert.equal(appendTokenToWsUrl("ws://127.0.0.1:7331/ws", "tok"), "ws://127.0.0.1:7331/ws?token=tok");
+  assert.equal(appendTokenToWsUrl("ws://127.0.0.1:7331/ws?x=1", "tok"), "ws://127.0.0.1:7331/ws?x=1&token=tok");
+  assert.equal(appendTokenToWsUrl("ws://127.0.0.1:7331/ws", null), "ws://127.0.0.1:7331/ws");
+
+  const errMsg = await readApiError({
+    status: 403,
+    statusText: "Forbidden",
+    text: async () => JSON.stringify({ error: "approval_required", message: "Approval required for this operation." }),
+  });
+  assert.equal(errMsg, "Approval required for this operation.");
+
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url === "/api/approvals") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ approval_id: "id-1", token: "approval-token-123", operation: "write_file", target: "a.ino", expires_in_ms: 120000 }),
+        text: async () => "",
+      } as Response;
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => "" } as Response;
+  }) as typeof fetch;
+
+  try {
+    const token = await requestApproval(spec);
+    assert.equal(token, "approval-token-123");
+
+    const res = await approvedFetch(
+      "/api/file",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: "a.ino", content: "x" }) },
+      spec,
+    );
+    assert.equal(res.ok, true);
+    assert.equal(calls.length, 3);
+    assert.equal(calls[1].url, "/api/approvals");
+    assert.equal(calls[2].url, "/api/file");
+    const headers = new Headers(calls[2].init?.headers);
+    assert.equal(headers.get("X-Astro-Approval"), "approval-token-123");
+    assert.equal(headers.get("Content-Type"), "application/json");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("security_client: approval failures surface server error messages", async () => {
+  const { requestApproval } = await import("../src/security_client");
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    ok: false,
+    status: 403,
+    statusText: "Forbidden",
+    text: async () => JSON.stringify({ error: "approval_invalid", message: "The approval grant is unknown or has already been used." }),
+  })) as typeof fetch;
+  try {
+    await assert.rejects(
+      () => requestApproval({ operation: "delete_file", target: "a.ino", params: {} }),
+      /already been used/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("MCP catalog matches the actual Rust MCP server tool set", async () => {
+  const { ASTRO_MCP_TOOLS } = await import("../src/ai_intel");
+  const names = ASTRO_MCP_TOOLS.map((t) => t.name).sort();
+  assert.deepEqual(names, [
+    "analyze_crash_log",
+    "compile_sketch",
+    "detect_missing_libraries",
+    "i2c_pullup_calc",
+    "lint_sketch",
+    "list_hardware",
+    "list_robotics_libraries",
+    "list_sketches",
+    "pid_autotune_calc",
+    "read_sketch",
+    "upload_sketch",
+    "usb_doctor",
+    "write_sketch",
+  ]);
+  assert.equal(ASTRO_MCP_TOOLS.find((t) => t.name === "write_sketch")?.safety, "APPROVAL");
+  assert.equal(ASTRO_MCP_TOOLS.find((t) => t.name === "upload_sketch")?.safety, "APPROVAL");
+});

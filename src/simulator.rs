@@ -1,6 +1,6 @@
+use crate::protocol::TelemetryFrame;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
-use crate::protocol::TelemetryFrame;
 
 /// Tunable live parameters for the built-in 1kHz BLDC / Attitude PID Simulator.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,7 +188,8 @@ impl VirtualFirmwareSim {
         self.last_autotune_result = None;
         let tuner = RelayAutoTuner::new(profile, target, self.time_s);
         self.params.autotune_active = true;
-        self.params.autotune_status = format!("Relay test ({}) — measuring oscillation...", tuner.profile);
+        self.params.autotune_status =
+            format!("Relay test ({}) — measuring oscillation...", tuner.profile);
         self.autotuner = Some(tuner);
     }
 
@@ -206,8 +207,8 @@ impl VirtualFirmwareSim {
         if !magnitude.is_finite() {
             return;
         }
-        self.disturbance_torque = (self.disturbance_torque + magnitude.clamp(-800.0, 800.0))
-            .clamp(-1600.0, 1600.0);
+        self.disturbance_torque =
+            (self.disturbance_torque + magnitude.clamp(-800.0, 800.0)).clamp(-1600.0, 1600.0);
     }
 
     pub fn set_param(&mut self, name: &str, value: f32) {
@@ -373,7 +374,8 @@ impl VirtualFirmwareSim {
                 0.0
             } else if timed_out {
                 self.params.autotune_active = false;
-                self.params.autotune_status = "Auto-tune timed out (insufficient oscillation)".to_string();
+                self.params.autotune_status =
+                    "Auto-tune timed out (insufficient oscillation)".to_string();
                 0.0
             } else {
                 let out = if tuner.relay_high {
@@ -406,7 +408,9 @@ impl VirtualFirmwareSim {
         // 2nd-order plant dynamics (inertia J=0.045, damping b=0.22, optional constant external load torque)
         let inertia = 0.045;
         let damping = 0.22;
-        let torque = control * 1.35 + self.disturbance_torque - self.params.load_torque - damping * self.velocity_dps;
+        let torque = control * 1.35 + self.disturbance_torque
+            - self.params.load_torque
+            - damping * self.velocity_dps;
         let accel = torque / inertia;
 
         self.velocity_dps = (self.velocity_dps + accel * dt_s).clamp(-1200.0, 1200.0);
@@ -419,8 +423,8 @@ impl VirtualFirmwareSim {
         self.pitch_deg = 12.0 * (t * 0.7).sin() + 0.12 * self.angle_deg;
         self.yaw_deg = (self.yaw_deg + 14.0 * dt_s) % 360.0;
 
-        let current_a = (control.abs() * 0.18 + 0.35 + (2.0 * PI * 120.0 * t).sin().abs() * 0.15)
-            .min(24.0);
+        let current_a =
+            (control.abs() * 0.18 + 0.35 + (2.0 * PI * 120.0 * t).sin().abs() * 0.15).min(24.0);
 
         let quat = euler_deg_to_quat(self.angle_deg, self.pitch_deg, self.yaw_deg);
 
@@ -481,7 +485,10 @@ mod tests {
             last_pd = sim_pd.step(0.001).channels[1];
         }
         // With Ki=0, steady-state error should be load_torque / (1.35 * Kp) = 27 / 5.4 = 5.0 deg -> ~25 deg
-        assert!(last_pd < 26.5 && last_pd > 23.5, "expected ~25 deg droop, got {last_pd}");
+        assert!(
+            last_pd < 26.5 && last_pd > 23.5,
+            "expected ~25 deg droop, got {last_pd}"
+        );
 
         let mut sim_pid = VirtualFirmwareSim::new();
         sim_pid.set_param("auto_step", 0.0);
@@ -496,7 +503,10 @@ mod tests {
         for _ in 0..5000 {
             last_pid = sim_pid.step(0.001).channels[1];
         }
-        assert!((last_pid - 30.0).abs() < 0.3, "expected integral action to reject load torque, got {last_pid}");
+        assert!(
+            (last_pid - 30.0).abs() < 0.3,
+            "expected integral action to reject load torque, got {last_pid}"
+        );
     }
 
     #[test]
@@ -509,7 +519,10 @@ mod tests {
 
         for _ in 0..200 {
             let measured = sim.step(0.001).channels[1];
-            assert!((measured - measured.round()).abs() < 1e-4, "measured {measured} not quantized to 1.0 deg");
+            assert!(
+                (measured - measured.round()).abs() < 1e-4,
+                "measured {measured} not quantized to 1.0 deg"
+            );
         }
     }
 }

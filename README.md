@@ -1,6 +1,6 @@
 # ASTRO — Robotics Embedded IDE & Telemetry Studio
 
-**Version:** `1.0.0` | **License:** MIT | **Tests:** 135/135 Passing (42 Rust + 93 Web) | **Artifact:** Single Rust Binary (~9.2 MB)
+**Version:** `1.0.0` | **License:** MIT | **Tests:** 153/153 Passing (57 Rust + 96 Web) | **Artifact:** Single Rust Binary (~9.5 MiB / 9.98 MB)
 
 ASTRO is an open-source, robotics-first Embedded IDE, 72-part Circuit Lab, 1 kHz Telemetry Oscilloscope, 3D PCB Pinout Explorer, and Autonomous AI Copilot for **ESP32, ESP32-S3, Teensy 4.1, RP2040 Pico, STM32 Blue Pill, and Arduino (Uno/Nano/Mega)** — packaged into a single, zero-dependency Rust executable.
 
@@ -12,7 +12,7 @@ It replaces fragmented embedded workflows (Arduino IDE, external serial plotters
 
 | Capability | ASTRO v1.0.0 | Arduino IDE 2 | PlatformIO | Wokwi |
 | :--- | :--- | :--- | :--- | :--- |
-| Single Lightweight Binary | Yes (~9.2 MB Rust) | Electron (~500 MB) | VS Code + Python | Cloud Web App |
+| Single Lightweight Binary | Yes (~9.5 MiB Rust) | Electron (~500 MB) | VS Code + Python | Cloud Web App |
 | 1 kHz Oscilloscope, FFT & 3D IMU Rigs | Built-in (60 FPS) | Basic Plotter | External Plugin | No |
 | Interactive Circuit Lab + FLIR + V-MAP | 72 Parts, Local | No | No | Cloud-only |
 | Pre-Compile Embedded Safety Linter | FreeRTOS/WDT/ESP32 v3 | No | Manual Clang-Tidy | No |
@@ -62,7 +62,7 @@ flowchart LR
 - 5-tab workstation synced to the global target MCU.
 - **30 hardware modules** with vector PCB SVGs, color-coded wiring tables, and `#define` code generation.
 - **22-module Stack Composer** with live USB current budget bar, pin conflict Auto-Fix, BOM Markdown/CSV export, and 4 calibration wizards.
-- **28 embedded engineering calculators** (Resistor 4-band & SMD, RC Filter, IPC-2221 Trace Width, MOSFET Tj, Buck Inductor, CAN Bus Load, Diff-Drive Kinematics, LiPo Sag, Deep-Sleep Battery, etc.) and **128-cell I2C Address Registry & Conflict Checker**.
+- **28 embedded engineering calculators** (Resistor 4-band & SMD, RC Filter, IPC-2221 Trace Width, MOSFET Tj, Buck Inductor, CAN Bus Load, Diff-Drive Kinematics, LiPo Sag, Deep-Sleep Battery, etc.) and a **128-address (7-bit) I2C Address Registry & Conflict Checker** with 26 curated device entries.
 
 ### 6. Library Manager Pro (`LIBS`)
 - 5-tab workstation with **37 curated robotics libraries**, multi-layer bus/MCU/status filters, and SemVer version pinning, rollback, and `UPDATE ALL SAFE`.
@@ -77,7 +77,7 @@ flowchart LR
 - Universal BYOK engine (Gemini, OpenAI, Anthropic Claude, DeepSeek, OpenRouter, Ollama / LM Studio) with Persian & English voice control and `/` slash + `@` context mention autocomplete.
 - **Pre-Flight AI Code Safety Gate + 1-Click `AUTO-FIX SAFE`:** Audits AI-proposed C++ before applying to the MCU and deterministically repairs `<Servo.h>` on ESP32, unbounded `while (!Serial);`, and unsafe `sprintf`/`strcpy`.
 - **Inline LCS `DIFF VS SKETCH`**, inline **`+ INSTALL <Lib>`** header detector, **1-Click Offline Hardware Triage** (0 API key), **Granular Per-Tool Permission Matrix (`AUTO | ASK | BLOCK`)**, **6 Community Robotics Skill Packs**, **Deterministic Context Compaction**, **Session Fork/Pin/JSON Export**, and live **Agent Execution Audit Trail**.
-- **Built-in JSON-RPC 2.0 MCP Server (`astro --mcp`)** exposing 13 robotics tools (`list_sketches`, `read_sketch`, `write_sketch`, `list_hardware`, `compile_sketch`, `upload_sketch`, `list_robotics_libraries`, `install_library`, `usb_doctor`, `analyze_crash_log`, `lint_sketch`, `pid_autotune_calc`, `get_board_pinout`).
+- **Built-in JSON-RPC 2.0 MCP Server (`astro --mcp`)** exposing 13 robotics tools: `list_sketches`, `read_sketch`, `write_sketch`, `list_hardware`, `compile_sketch`, `upload_sketch`, `list_robotics_libraries`, `usb_doctor`, `analyze_crash_log`, `lint_sketch`, `detect_missing_libraries`, `pid_autotune_calc`, and `i2c_pullup_calc`. `write_sketch` and `upload_sketch` are disabled by default and require explicit `--mcp-allow-write` / `--mcp-allow-upload` opt-in flags.
 
 ---
 
@@ -97,11 +97,15 @@ npm run build
 cd ..
 ```
 
-### 2. Run Rust Tests & Compile Single-Binary Release
+### 2. Run Rust Checks & Compile Single-Binary Release
 ```bash
-cargo test
-cargo build --release
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --all-targets --locked
+cargo build --release --locked
 ```
+
+`Cargo.lock` is no longer ignored and should be committed so release builds are reproducible. The Rust binary embeds `web/dist` at compile time via `rust-embed`; always run `npm run build` in `web/` before building the Rust binary.
 
 ### 3. Launch ASTRO IDE
 ```bash
@@ -114,15 +118,53 @@ cargo build --release
 
 ### 4. CLI Modes
 ```bash
-# Run as an MCP Server for Cursor / Claude Desktop / Antigravity
+# Run as an MCP Server for Cursor / Claude Desktop / Antigravity (no source writes or uploads by default)
 ./target/release/astro --mcp --workspace sketches
+
+# Explicitly opt in to MCP workspace writes and/or firmware flashing
+./target/release/astro --mcp --workspace sketches --mcp-allow-write
+./target/release/astro --mcp --workspace sketches --mcp-allow-upload
 
 # Run the 1M-packet COBS/CRC wire protocol benchmark
 ./target/release/astro --bench
 
 # Custom port and workspace directory
 ./target/release/astro --port 8765 --workspace sketches --open
+
+# Loopback with authentication enabled
+./target/release/astro --auth-token "$ASTRO_AUTH_TOKEN"
+
+# Non-loopback bind (authentication is mandatory; a token is generated if omitted)
+./target/release/astro --host 0.0.0.0 --port 7331 --auth-token "$ASTRO_AUTH_TOKEN"
 ```
+
+---
+
+## Security & Deployment
+
+ASTRO is local-first by default, with defense-in-depth controls for shared or remote use:
+
+- **Loopback by default:** The HTTP/WebSocket server binds to `127.0.0.1:7331`. Loopback-bound requests are checked against a `Host` allowlist (`localhost`, `127.0.0.1`, `::1`, and the bound IP) to block DNS rebinding.
+- **Authentication for remote access:** Binding to a non-loopback address requires a bearer token. Provide one with `--auth-token` or `ASTRO_AUTH_TOKEN` (16–256 URL-safe characters), or let ASTRO generate one and print it to stderr at startup. Clients send `Authorization: Bearer <token>` or `X-Astro-Token`; browser WebSocket bootstrap uses `?token=` and the frontend stores the token in `sessionStorage` and strips it from the URL.
+- **CSRF and browser hardening:** Mutating HTTP requests and WebSocket upgrades reject cross-origin `Origin` headers and cross-site `Sec-Fetch-Site` values. API responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
+- **Single-use approval grants:** Mutating operations (file writes/deletes, uploads, OTA, library/core installs, serial/UDP connects, serial sends) require an approval grant bound to the exact operation, target, and canonical parameters. Grants expire after 120 seconds, are single-use, and are capped at 256 pending entries. The local UI requests grants transparently; remote clients request them via `POST /api/approvals` and send `X-Astro-Approval`.
+- **MCP least privilege:** The stdio MCP server denies `write_sketch` and `upload_sketch` unless launched with `--mcp-allow-write` / `--mcp-allow-upload`. Writes are restricted to firmware source extensions and 2 MiB; requests are capped at 4 MiB; tool arguments and paths are validated.
+- **Workspace and toolchain bounds:** Workspace paths reject traversal, absolute paths, hidden components, Windows reserved names, and symlink/reparse-point escapes; reads/writes are capped at 2 MiB and writes are atomic. `arduino-cli` invocations use bounded stdout/stderr capture (2 MiB), timeouts, and kill-and-wait cleanup.
+- **No built-in TLS:** For untrusted networks, terminate TLS at a reverse proxy and keep the bearer token out of shared logs and browser history.
+
+See [SECURITY.md](SECURITY.md) for the full threat model, limitations, and vulnerability reporting process, and [DEPLOYMENT_SECURITY.md](DEPLOYMENT_SECURITY.md) for TLS, rate-limiting, and persistent-approval recommendations.
+
+---
+
+## Validation Status & Known Limitations
+
+- **Automated tests:** 153/153 passing (57 Rust: 12 unit + 45 integration; 96 Web unit tests), `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `npm run build`, and `cargo build --release --locked` all pass in the validation environment.
+- **Hardware validation:** **BLOCKED for physical tests** — no supported physical board or USB-serial adapter was detected (the only serial port, `COM3`, is Intel AMT SOL). A local isolated `arduino-cli` 1.6.1 + `arduino:avr` 1.8.8 toolchain compiled the validation sketch for Arduino Uno R3, Nano, and Mega 2560 (PASS), but upload, serial, telemetry, reconnection, and physical behavior remain BLOCKED; ESP32/ESP32-S3/Teensy/RP2040/STM32 toolchains were not installed. See [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) for the board matrix, exact commands, and required procedure.
+- **Dependency audit:** `cargo audit` (0.23.0, 1,691 advisories) reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans, licenses, and sources OK (0 errors; duplicate-version warnings only).
+- **Process cleanup:** Timed-out `arduino-cli` commands kill and wait on the direct child process; grandchild processes may survive on some platforms.
+- **Workspace TOCTOU:** Symlink/reparse-point rejection and canonical containment are best-effort and do not provide `openat2`/capability-based race-free guarantees.
+- **Approval state:** Grants are held in memory only and are lost on restart; there is no rate limiting or built-in TLS.
+- **Release checklist:** See [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the current PASS/FAIL/BLOCKED/NOT TESTED status.
 
 ---
 
@@ -139,18 +181,21 @@ ASTRO ingests live telemetry over **USB Serial** or **UDP** in three formats:
 
 ```text
 astro/
-├── src/                  # Rust backend (axum server, serial/UDP ingest, simulator, MCP, toolchain, diagnostics)
-├── tests/                # Rust integration test suite (39 tests + 3 unit tests)
+├── src/                  # Rust backend (axum server, serial/UDP ingest, simulator, MCP, toolchain, diagnostics, security)
+├── tests/                # Rust integration test suite (45 tests; plus 12 unit tests in src/)
 ├── sketches/             # Starter robotics sketches (BLDC PID, ESP32 3D IMU, Diff-Drive)
 ├── examples/             # COBS Arduino firmware & Python UDP telemetry sender
+├── HARDWARE_VALIDATION.md
+├── RELEASE_CHECKLIST.md
 └── web/
     ├── index.html        # Application shell
     ├── vite.config.ts    # Code-split production build config
     ├── src/
     │   ├── *_intel.ts    # Pure, zero-DOM TypeScript engines (code, lib, pinout, ai)
+    │   ├── security_client.ts # Token, approval, and API error helpers
     │   ├── *.ts          # Interactive workstation views & 3D renderers
     │   └── *.css         # Obsidian Glass design system
-    └── tests/            # 93 Node unit tests covering all pure engines & parsers
+    └── tests/            # 96 Node unit tests covering all pure engines & parsers
 ```
 
 ---
@@ -160,6 +205,9 @@ astro/
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, architecture guidelines, and PR checklists.
 - Read [SECURITY.md](SECURITY.md) for security architecture details and vulnerability reporting.
 - Read [CHANGELOG.md](CHANGELOG.md) for full release notes.
+- Read [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) for physical board validation status.
+- Read [DEPLOYMENT_SECURITY.md](DEPLOYMENT_SECURITY.md) for TLS, rate-limiting, and approval-storage recommendations.
+- Read [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for release readiness checks.
 - Community interactions follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License

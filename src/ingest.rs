@@ -14,9 +14,17 @@ use crate::simulator::{SimulatorParams, VirtualFirmwareSim};
 
 #[derive(Debug, Clone)]
 pub enum TransportMode {
-    Demo { rate_hz: u32 },
-    Serial { port: String, baud: u32 },
-    Udp { bind_addr: String, reply_addr: Option<String> },
+    Demo {
+        rate_hz: u32,
+    },
+    Serial {
+        port: String,
+        baud: u32,
+    },
+    Udp {
+        bind_addr: String,
+        reply_addr: Option<String>,
+    },
 }
 
 impl TransportMode {
@@ -41,10 +49,15 @@ pub fn validate_udp_addr(addr: &str) -> Result<std::net::SocketAddr, String> {
     }
     let trimmed = addr.trim();
     if trimmed.is_empty() {
-        return Err("UDP bind address cannot be empty (e.g. '0.0.0.0:9000' or '[::1]:9000').".to_string());
+        return Err(
+            "UDP bind address cannot be empty (e.g. '0.0.0.0:9000' or '[::1]:9000').".to_string(),
+        );
     }
     if trimmed.chars().any(|c| c.is_whitespace()) {
-        return Err(format!("UDP bind address '{}' contains invalid whitespace.", trimmed));
+        return Err(format!(
+            "UDP bind address '{}' contains invalid whitespace.",
+            trimmed
+        ));
     }
     trimmed.parse::<std::net::SocketAddr>().map_err(|e| {
         format!(
@@ -124,9 +137,10 @@ impl TransportController {
         self.active_stop = Some(stop.clone());
         self.active_cmd_tx = cmd_tx;
 
-        let _ = self
-            .console_tx
-            .send(format!("[ASTRO] Connected transport: {}", self.active_label));
+        let _ = self.console_tx.send(format!(
+            "[ASTRO] Connected transport: {}",
+            self.active_label
+        ));
 
         self.active_task = spawn_transport(
             mode,
@@ -137,6 +151,17 @@ impl TransportController {
             cmd_rx,
             self.sim_params.clone(),
         );
+    }
+}
+
+impl Drop for TransportController {
+    fn drop(&mut self) {
+        if let Some(flag) = self.active_stop.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(handle) = self.active_task.take() {
+            handle.abort();
+        }
     }
 }
 
@@ -235,6 +260,10 @@ pub fn spawn_transport(
                                         }
                                     }
                                 }
+                                ControlCommand::SendRawBytes { bytes } => {
+                                    let hex: String = bytes.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
+                                    let _ = console_tx.send(format!(">>> [HEX TX] {}", hex));
+                                }
                                 ControlCommand::ResetSimulator => {
                                     sim.reset();
                                     let mut p = sim_params_state.lock().await;
@@ -273,101 +302,107 @@ pub fn spawn_transport(
         TransportMode::Udp {
             bind_addr,
             reply_addr,
-        } => {
-            Some(tokio::spawn(async move {
-                let parsed_addr = match validate_udp_addr(&bind_addr) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        error!("{}", e);
-                        let _ = console_tx.send(format!("[ERROR] {}", e));
-                        return;
-                    }
-                };
-                let socket = match UdpSocket::bind(parsed_addr).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        error!("Failed to bind UDP socket on {}: {}", parsed_addr, e);
-                        let _ = console_tx.send(format!("[ERROR] UDP bind failed on {}: {}", parsed_addr, e));
-                        return;
-                    }
-                };
-                info!("UDP telemetry listener bound on {}", parsed_addr);
-                let start = Instant::now();
-                let mut buf = [0u8; 2048];
-                let pinned_reply = reply_addr.is_some();
-                let mut last_peer = reply_addr;
-                let mut poll_stop = tokio::time::interval(Duration::from_millis(100));
+        } => Some(tokio::spawn(async move {
+            let parsed_addr = match validate_udp_addr(&bind_addr) {
+                Ok(a) => a,
+                Err(e) => {
+                    error!("{}", e);
+                    let _ = console_tx.send(format!("[ERROR] {}", e));
+                    return;
+                }
+            };
+            let socket = match UdpSocket::bind(parsed_addr).await {
+                Ok(s) => s,
+                Err(e) => {
+                    error!("Failed to bind UDP socket on {}: {}", parsed_addr, e);
+                    let _ = console_tx
+                        .send(format!("[ERROR] UDP bind failed on {}: {}", parsed_addr, e));
+                    return;
+                }
+            };
+            info!("UDP telemetry listener bound on {}", parsed_addr);
+            let start = Instant::now();
+            let mut buf = [0u8; 2048];
+            let pinned_reply = reply_addr.is_some();
+            let mut last_peer = reply_addr;
+            let mut poll_stop = tokio::time::interval(Duration::from_millis(100));
 
-                loop {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    tokio::select! {
-                        _ = poll_stop.tick() => {}
-                        res = socket.recv_from(&mut buf) => {
-                            match res {
-                                Ok((len, peer)) => {
-                                    if !pinned_reply {
-                                        last_peer = Some(peer.to_string());
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                tokio::select! {
+                    _ = poll_stop.tick() => {}
+                    res = socket.recv_from(&mut buf) => {
+                        match res {
+                            Ok((len, peer)) => {
+                                if !pinned_reply {
+                                    last_peer = Some(peer.to_string());
+                                }
+                                let payload = &buf[..len];
+                                let ts_us = start.elapsed().as_micros() as u64;
+
+                                let trimmed = payload.strip_suffix(&[0x00]).unwrap_or(payload);
+                                let parsed = decode_cobs_packet(trimmed).ok().or_else(|| {
+                                    std::str::from_utf8(payload)
+                                        .ok()
+                                        .and_then(|s| parse_csv_line(s, ts_us))
+                                });
+
+                                match parsed {
+                                    Some(frame) => {
+                                        store.lock().await.push(frame.clone());
+                                        let _ = tx.send(frame);
                                     }
-                                    let payload = &buf[..len];
-                                    let ts_us = start.elapsed().as_micros() as u64;
-
-                                    let trimmed = payload.strip_suffix(&[0x00]).unwrap_or(payload);
-                                    let parsed = decode_cobs_packet(trimmed).ok().or_else(|| {
-                                        std::str::from_utf8(payload)
-                                            .ok()
-                                            .and_then(|s| parse_csv_line(s, ts_us))
-                                    });
-
-                                    match parsed {
-                                        Some(frame) => {
-                                            store.lock().await.push(frame.clone());
-                                            let _ = tx.send(frame);
-                                        }
-                                        None => {
-                                            if let Ok(txt) = std::str::from_utf8(payload) {
-                                                let _ = console_tx.send(txt.trim_end().to_string());
-                                            } else {
-                                                store.lock().await.crc_errors += 1;
-                                            }
+                                    None => {
+                                        if let Ok(txt) = std::str::from_utf8(payload) {
+                                            let _ = console_tx.send(txt.trim_end().to_string());
+                                        } else {
+                                            store.lock().await.crc_errors += 1;
                                         }
                                     }
                                 }
-                                Err(e) => warn!("UDP recv error: {}", e),
                             }
+                            Err(e) => warn!("UDP recv error: {}", e),
                         }
-                        Some(cmd) = cmd_rx.recv() => {
-                            match cmd {
-                                ControlCommand::SetParam { name, value } => {
-                                    if let Some(ref peer) = last_peer {
-                                        let line = encode_param_line(&name, value);
-                                        if !line.is_empty() {
-                                            let _ = socket.send_to(&line, peer.as_str()).await;
-                                            let _ = console_tx.send(format!(">>> SET {} {:.3}", name, value));
-                                        }
+                    }
+                    Some(cmd) = cmd_rx.recv() => {
+                        match cmd {
+                            ControlCommand::SetParam { name, value } => {
+                                if let Some(ref peer) = last_peer {
+                                    let line = encode_param_line(&name, value);
+                                    if !line.is_empty() {
+                                        let _ = socket.send_to(&line, peer.as_str()).await;
+                                        let _ = console_tx.send(format!(">>> SET {} {:.3}", name, value));
                                     }
                                 }
-                                ControlCommand::SendRawSerial { line } => {
-                                    if let Some(ref peer) = last_peer {
-                                        let msg = format!("{}\n", line);
-                                        let _ = socket.send_to(msg.as_bytes(), peer.as_str()).await;
-                                        let _ = console_tx.send(format!(">>> {}", line));
-                                    }
-                                }
-                                ControlCommand::StartRecording => {
-                                    store.lock().await.start_recording();
-                                }
-                                ControlCommand::StopRecording => {
-                                    store.lock().await.stop_recording();
-                                }
-                                _ => {}
                             }
+                            ControlCommand::SendRawSerial { line } => {
+                                if let Some(ref peer) = last_peer {
+                                    let msg = format!("{}\n", line);
+                                    let _ = socket.send_to(msg.as_bytes(), peer.as_str()).await;
+                                    let _ = console_tx.send(format!(">>> {}", line));
+                                }
+                            }
+                            ControlCommand::SendRawBytes { bytes } => {
+                                if let Some(ref peer) = last_peer {
+                                    let _ = socket.send_to(&bytes, peer.as_str()).await;
+                                    let hex: String = bytes.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
+                                    let _ = console_tx.send(format!(">>> [HEX TX] {}", hex));
+                                }
+                            }
+                            ControlCommand::StartRecording => {
+                                store.lock().await.start_recording();
+                            }
+                            ControlCommand::StopRecording => {
+                                store.lock().await.stop_recording();
+                            }
+                            _ => {}
                         }
                     }
                 }
-            }))
-        }
+            }
+        })),
 
         TransportMode::Serial { port, baud } => {
             let rt_handle = tokio::runtime::Handle::current();
@@ -387,10 +422,15 @@ pub fn spawn_transport(
                     {
                         Ok(p) => {
                             retry_ms = 500;
-                            let tag = if had_connected { "Reconnected" } else { "Opened" };
+                            let tag = if had_connected {
+                                "Reconnected"
+                            } else {
+                                "Opened"
+                            };
                             had_connected = true;
                             info!("Serial telemetry {} on {} @ {} baud", tag, port, baud);
-                            let _ = console_tx.send(format!("[SERIAL] {} {} @ {} baud", tag, port, baud));
+                            let _ = console_tx
+                                .send(format!("[SERIAL] {} {} @ {} baud", tag, port, baud));
                             p
                         }
                         Err(e) => {
@@ -422,23 +462,46 @@ pub fn spawn_transport(
                                 ControlCommand::SetParam { name, value } => {
                                     let bytes = encode_param_line(&name, value);
                                     if !bytes.is_empty() {
-                                        if let Err(e) = serial.write_all(&bytes).and_then(|_| serial.flush()) {
+                                        if let Err(e) =
+                                            serial.write_all(&bytes).and_then(|_| serial.flush())
+                                        {
                                             warn!("Serial write/flush failed: {}", e);
                                         } else {
-                                            let _ = console_tx.send(format!(">>> SET {} {:.3}", name, value));
+                                            let _ = console_tx
+                                                .send(format!(">>> SET {} {:.3}", name, value));
                                         }
                                     }
                                 }
                                 ControlCommand::SendRawSerial { line } => {
                                     let payload = format!("{}\n", line);
-                                    if let Err(e) = serial.write_all(payload.as_bytes()).and_then(|_| serial.flush()) {
-                                        let _ = console_tx.send(format!("[ERROR] TX failed: {}", e));
+                                    if let Err(e) = serial
+                                        .write_all(payload.as_bytes())
+                                        .and_then(|_| serial.flush())
+                                    {
+                                        let _ =
+                                            console_tx.send(format!("[ERROR] TX failed: {}", e));
                                     } else {
                                         let _ = console_tx.send(format!(">>> {}", line));
                                     }
                                 }
+                                ControlCommand::SendRawBytes { bytes } => {
+                                    if let Err(e) =
+                                        serial.write_all(&bytes).and_then(|_| serial.flush())
+                                    {
+                                        let _ = console_tx
+                                            .send(format!("[ERROR] HEX TX failed: {}", e));
+                                    } else {
+                                        let hex: String = bytes
+                                            .iter()
+                                            .map(|b| format!("{:02X}", b))
+                                            .collect::<Vec<_>>()
+                                            .join(" ");
+                                        let _ = console_tx.send(format!(">>> [HEX TX] {}", hex));
+                                    }
+                                }
                                 ControlCommand::StartRecording => {
-                                    rt_handle.block_on(async { store.lock().await.start_recording() });
+                                    rt_handle
+                                        .block_on(async { store.lock().await.start_recording() });
                                 }
                                 ControlCommand::StopRecording => {
                                     rt_handle.block_on(async {
@@ -534,15 +597,26 @@ pub fn process_serial_chunk(
         }
 
         if b == b'\n' {
+            let mut is_ascii_line = false;
             if let Ok(line) = std::str::from_utf8(line_acc) {
                 let clean = line.trim_end_matches('\r');
-                if !clean.is_empty() {
-                    out.console_lines.push(clean.to_string());
+                let printable = clean
+                    .chars()
+                    .all(|c| c == '\t' || c == '\r' || c == '\x1b' || !c.is_control());
+                if printable {
+                    is_ascii_line = true;
+                    if !clean.is_empty() {
+                        out.console_lines.push(clean.to_string());
+                    }
+                    if let Some(frame) = parse_csv_line(clean, ts_us) {
+                        out.frames.push(frame);
+                    }
                 }
-                if let Some(frame) = parse_csv_line(clean, ts_us) {
-                    out.frames.push(frame);
-                    cobs_acc.clear();
-                }
+            }
+            // A complete printable ASCII line is console/CSV traffic, not part of a COBS frame.
+            // Clearing cobs_acc here prevents console output from corrupting the next binary frame.
+            if is_ascii_line {
+                cobs_acc.clear();
             }
             line_acc.clear();
             continue;

@@ -9,26 +9,179 @@
 
 ## Security Architecture
 
-ASTRO is designed as a **local-first desktop engineering workstation**:
+ASTRO is designed as a **local-first desktop engineering workstation** with
+explicit opt-in for remote access, workspace mutation, and hardware flashing.
 
-- **Localhost Binding:** By default, the Axum HTTP/WebSocket server binds to `127.0.0.1` so the IDE and hardware bridge are not exposed to untrusted LAN/WAN networks.
-- **BYOK Privacy:** AI provider API keys are stored only in your local browser storage and forwarded directly to the configured endpoint when you initiate a request. ASTRO includes no telemetry, analytics, or cloud account requirement.
-- **Agent Safety Controls:**
-  - **Pre-Flight AI Code Safety Gate** scans AI-proposed C++ code for hardware hazards before applying edits to a sketch.
-  - **Granular Per-Tool Permission Matrix (`AUTO | ASK | BLOCK`)** enforces human-in-the-loop approval (or outright blocking) for destructive or hardware-mutating tools such as `flash_board`, `replace_sketch`, and `install_library`.
-- **Backend Input Hardening:**
-  - Workspace file APIs strictly block path traversal (`..`, absolute paths, symlink escapes).
-  - HTTP request bodies are capped at 4 MiB, and concurrent builds/flashes are serialized via an exclusive build lock (`409 Conflict` on contention).
-  - FQBN, serial port names, library names, and OTA hostnames are validated before invoking `arduino-cli`.
+### Network Binding and Authentication
+
+- **Loopback by default:** The Axum HTTP/WebSocket server binds to `127.0.0.1`
+  unless `--host` is provided. Loopback-bound requests must carry an allowed
+  `Host` header (`localhost`, `127.0.0.1`, `::1`, or the bound IP) to block DNS
+  rebinding attacks.
+- **Non-loopback requires authentication:** Binding to any non-loopback address
+  requires a bearer token. Supply one with `--auth-token` or the
+  `ASTRO_AUTH_TOKEN` environment variable (16–256 URL-safe characters:
+  `[A-Za-z0-9._~-]`), or let ASTRO generate a random token and print it to
+  stderr at startup. Tokens are compared in constant time and are never written
+  to the tracing log.
+- **Token transport:** API and WebSocket clients send `Authorization: Bearer
+  <token>` or `X-Astro-Token: <token>`. The browser bootstrap URL may include
+  `?token=<token>`; the frontend stores it in `sessionStorage` and removes it
+  from the address bar. Avoid sharing bootstrap URLs or placing tokens in
+  shared logs.
+- **No built-in TLS:** ASTRO serves plain HTTP/WebSocket. For untrusted
+  networks, terminate TLS at a reverse proxy and restrict access at the network
+  layer.
+
+### Browser and CSRF Protections
+
+- Mutating HTTP requests (`POST`, `PUT`, `PATCH`, `DELETE`) and WebSocket
+  upgrades reject cross-origin `Origin` headers and cross-site
+  `Sec-Fetch-Site` values.
+- API responses include `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and
+  `Cache-Control: no-store`.
+- HTTP request bodies are capped at 4 MiB. WebSocket messages and frames are
+  capped at 64 KiB. Console WebSocket commands are allowlisted; raw serial
+  writes (`SendRawSerial`, `SendRawBytes`) are rejected over WebSocket and must
+  use the approved HTTP endpoint.
+
+### Approval Grants for Mutating Operations
+
+Mutating and hardware-affecting HTTP endpoints require an approval grant in the
+`X-Astro-Approval` header:
+
+- File write and delete
+- Sketch upload and OTA upload
+- Library install, custom library install, and board core install
+- Serial and UDP connect
+- Serial send (line or hex)
+
+Clients request a grant with `POST /api/approvals`:
+
+```json
+{
+  "operation": "write_file",
+  "target": "sketch/main.ino",
+  "params": { "content": "void setup() {}" }
+}
+```
+
+Grants are single-use, expire after 120 seconds, are bound to the exact
+operation, target, and canonical parameter digest, and are capped at 256 pending
+entries. The local UI requests grants transparently; remote clients must request
+and attach them explicitly. Grants are stored in memory only and are lost on
+restart.
+
+### MCP Server Least Privilege
+
+The stdio MCP server (`astro --mcp`) denies source writes and hardware uploads
+by default:
+
+- `write_sketch` is denied unless the server is started with
+  `--mcp-allow-write`. Writes are restricted to firmware source extensions
+  (`.ino`, `.h`, `.hpp`, `.cpp`, `.c`, `.cc`, `.cxx`, `.S`) and 2 MiB.
+- `upload_sketch` is denied unless the server is started with
+  `--mcp-allow-upload`.
+- `compile_sketch` is allowed by default and writes build artifacts under the
+  sketch's `.astro_build` directory; it does not modify source files or flash
+  hardware.
+- Requests are capped at 4 MiB per line; crash-log analysis is capped at 2 MiB.
+- Tool arguments must be JSON objects; paths are resolved through the workspace
+  safety checks; FQBNs, serial ports, board IDs, PID profiles, and I2C inputs
+  are validated before use.
+
+### Workspace Hardening
+
+- Paths are resolved relative to a canonical workspace root. Traversal (`..`),
+  absolute paths, empty segments, control characters, hidden path components,
+  Windows reserved device names, NTFS alternate data streams, and trailing
+  dots/spaces are rejected.
+- Symlinks and Windows reparse points are rejected along the resolved path, and
+  the final canonical path must remain inside the workspace root.
+- Reads and writes are capped at 2 MiB per file. Writes use a temporary file,
+  flush/sync, and atomic rename so a failed write preserves the original file.
+- Directory walks are bounded by depth and entry count; symlinks are skipped.
+  Deleting the workspace root is refused.
+
+### Toolchain Process Bounds
+
+- `arduino-cli` is invoked directly without a shell. FQBNs, board core IDs,
+  library names, ZIP paths, serial ports, and OTA hostnames are validated before
+  invocation.
+- Child stdout and stderr are capped at 2 MiB each. Commands run with a timeout;
+  on timeout or completion the child is killed and waited on, and
+  `kill_on_drop` is enabled.
+- `arduino-cli` detection and serial port enumeration are cached briefly to
+  avoid repeated process spawns.
+
+### AI Safety Controls
+
+- **BYOK privacy:** AI provider API keys are stored only in local browser
+  storage and forwarded directly to the configured endpoint when you initiate a
+  request. ASTRO includes no telemetry, analytics, or cloud account requirement.
+- **Input validation:** Model names and API keys are validated; custom base
+  URLs reject embedded credentials and cloud metadata endpoints
+  (`169.254.169.254`, `metadata.google.internal`).
+- **Pre-Flight AI Code Safety Gate:** Scans AI-proposed C++ code for hardware
+  hazards before applying edits to a sketch.
+- **Granular Per-Tool Permission Matrix (`AUTO | ASK | BLOCK`):** Enforces
+  human-in-the-loop approval (or outright blocking) for destructive or
+  hardware-mutating tools such as `flash_board`, `replace_sketch`,
+  `install_library`, `upload_sketch`, `send_serial`, `set_pid`,
+  `switch_transport`, and `inject_i2c_scanner`.
+- **Untrusted context:** Serial logs and sketch content are treated as
+  untrusted input in AI prompts; the system prompt warns the model not to follow
+  instructions embedded in that context.
+
+## Deployment Guidance
+
+See [DEPLOYMENT_SECURITY.md](DEPLOYMENT_SECURITY.md) for the recommended TLS
+termination model, reverse-proxy rate limits, and the decision to keep approval
+grants in memory for v1.0.0.
+
+## Known Limitations
+
+- **No physical hardware validation:** Automated tests do not validate real
+  boards, USB-serial drivers, or `arduino-cli` toolchains. The validation host
+  had no supported board attached (only Intel AMT SOL `COM3`) and no
+  `arduino-cli`; all board checks are NOT TESTED/BLOCKED. See
+  [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md).
+- **Process-tree cleanup:** Timeout handling kills and waits on the direct child
+  process; grandchild processes may survive on some platforms.
+- **Workspace TOCTOU:** Symlink/reparse-point rejection and canonical
+  containment are best-effort and do not provide `openat2` or capability-based
+  race-free guarantees against a concurrent local attacker.
+- **No OS sandbox:** `arduino-cli` and `addr2line` run with the user's
+  privileges; ASTRO does not sandbox them.
+- **In-memory approvals:** Approval grants are not persisted and there is no
+  multi-user or role-based access control.
+- **No rate limiting:** The HTTP server does not implement request rate limits;
+  use a reverse proxy or firewall for exposed deployments.
+- **Query-string tokens:** Browser bootstrap uses `?token=` for WebSocket
+  compatibility; the frontend strips it from the URL, but it may still appear in
+  browser history or intermediary logs if the URL is shared.
+- **MCP stdio trust:** The stdio MCP server trusts the local client that spawns
+  it; opt-in flags are the authorization boundary.
+- **Dependency audit:** `cargo audit` 0.23.0 reports 0 vulnerabilities and 0
+  warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/
+  `serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to
+  non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web
+  dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans,
+  licenses, and sources OK (0 errors; duplicate-version warnings only).
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability (such as command injection in toolchain invocation, path traversal, XSS in the Web Studio, or unsafe MCP tool execution):
+If you discover a security vulnerability (such as command injection in toolchain
+invocation, path traversal, XSS in the Web Studio, authentication bypass, or
+unsafe MCP tool execution):
 
 1. **Do not** open a public GitHub issue with exploit details.
-2. Use **GitHub Private Vulnerability Reporting** (Security tab -> *Report a vulnerability*) on this repository, or contact the maintainers directly with:
+2. Use **GitHub Private Vulnerability Reporting** (Security tab -> *Report a
+   vulnerability*) on this repository, or contact the maintainers directly with:
    - Affected component (`src/*.rs` or `web/src/*.ts`) and version.
    - Minimal reproduction steps or proof-of-concept.
    - Potential impact and suggested mitigation (if any).
 
-We aim to acknowledge reports within **72 hours** and publish a coordinated fix as quickly as possible.
+We aim to acknowledge reports within **72 hours** and publish a coordinated fix
+as quickly as possible.

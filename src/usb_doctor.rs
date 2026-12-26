@@ -161,9 +161,16 @@ pub fn diagnose_ports(raw_ports: Vec<SerialPortInfo>) -> UsbDoctorReport {
     }
 }
 
-pub fn classify_usb_chip(vid: u16, pid: u16) -> (&'static str, &'static str, &'static str, &'static str) {
+pub fn classify_usb_chip(
+    vid: u16,
+    pid: u16,
+) -> (&'static str, &'static str, &'static str, &'static str) {
     match (vid, pid) {
-        (0x1A86, 0x7523) | (0x1A86, 0x7522) | (0x1A86, 0x5523) | (0x1A86, 0x55D4) | (0x1A86, 0x55D3) => (
+        (0x1A86, 0x7523)
+        | (0x1A86, 0x7522)
+        | (0x1A86, 0x5523)
+        | (0x1A86, 0x55D4)
+        | (0x1A86, 0x55D3) => (
             "WCH CH340 / CH343 / CH9102",
             "ESP32 / Arduino Nano / Uno Clone",
             "CH34x driver is active ✓",
@@ -175,7 +182,11 @@ pub fn classify_usb_chip(vid: u16, pid: u16) -> (&'static str, &'static str, &'s
             "CP210x VCP driver is active ✓",
             "Auto-reset supported; if stuck on Connecting, hold BOOT for 2s.",
         ),
-        (0x0403, 0x6001) | (0x0403, 0x6010) | (0x0403, 0x6011) | (0x0403, 0x6014) | (0x0403, 0x6015) => (
+        (0x0403, 0x6001)
+        | (0x0403, 0x6010)
+        | (0x0403, 0x6011)
+        | (0x0403, 0x6014)
+        | (0x0403, 0x6015) => (
             "FTDI FT232R / FT2232 / FT4232",
             "Arduino Pro / Custom Robotics Board",
             "FTDI VCP driver is active ✓",

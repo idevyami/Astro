@@ -36,6 +36,9 @@ pub enum ControlCommand {
     SendRawSerial {
         line: String,
     },
+    SendRawBytes {
+        bytes: Vec<u8>,
+    },
     ResetSimulator,
     StartRecording,
     StopRecording,
@@ -260,7 +263,10 @@ pub fn parse_csv_line(line: &str, fallback_ts_us: u64) -> Option<TelemetryFrame>
     for p in parts.iter().take(MAX_CHANNELS) {
         let token = p.trim();
         // Support both plain CSV ("12.5, 34.0") and Serial Studio key:value ("angle:12.5, pwm:34.0")
-        let num_str = token.rsplit_once(':').map(|(_, v)| v.trim()).unwrap_or(token);
+        let num_str = token
+            .rsplit_once(':')
+            .map(|(_, v)| v.trim())
+            .unwrap_or(token);
         let v = num_str.parse::<f32>().ok()?;
         if !v.is_finite() {
             return None;

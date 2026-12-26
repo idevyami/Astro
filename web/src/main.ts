@@ -17,6 +17,16 @@ import { insertIncludeIntoCode, mapBoardIdToLibArch } from "./lib_intel";
 import { LibraryManagerWorkstation } from "./lib_manager";
 import { parseTelemetryCsv, validateCsvFileSize } from "./csv_import";
 import { computeReconnectDelayMs, escapeHtml, parseBuildResponse, safeFixed } from "./net_utils";
+import {
+  appendTokenToWsUrl,
+  approvedFetch,
+  buildApprovalRequest,
+  extractTokenFromUrl,
+  getStoredAuthToken,
+  readApiError,
+  storeAuthToken,
+  type ApprovalSpec,
+} from "./security_client";
 import { decodeBusFrame } from "./bus_decoder";
 import {
   computeBuildDelta,
@@ -45,6 +55,34 @@ import {
 
 const MAX_BUFFER_SAMPLES = 20_000;
 
+const initialAuth = extractTokenFromUrl(location.search);
+if (initialAuth.token) {
+  storeAuthToken(initialAuth.token);
+  try {
+    history.replaceState(null, "", `${location.pathname}${initialAuth.cleanSearch}${location.hash}`);
+  } catch {
+    /* history unavailable */
+  }
+}
+const nativeFetch = window.fetch.bind(window);
+let authWarningShown = false;
+window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+  const token = getStoredAuthToken();
+  let nextInit = init;
+  if (token) {
+    const headers = new Headers(init?.headers);
+    if (!headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
+    nextInit = { ...init, headers };
+  }
+  return nativeFetch(input, nextInit).then((res) => {
+    if (res.status === 401 && !authWarningShown) {
+      authWarningShown = true;
+      showToast("Authentication required. Reopen ASTRO with a valid ?token= URL.", "err");
+    }
+    return res;
+  });
+};
+
 interface BoardDef { id: string; name: string; fqbn: string; mcu: string; clock_mhz: number; flash_kb: number; ram_kb: number; default_baud: number; }
 interface FileEntry { path: string; name: string; is_dir: boolean; size: number; }
 interface OpenTab { path: string; name: string; content: string; savedContent: string; dirty: boolean; }
@@ -61,7 +99,7 @@ interface BuildMemoryUsage {
   delta?: { flash_delta: number; ram_delta: number };
   top_symbols?: ElfSymbolInfo[];
 }
-interface BuildResult { success: boolean; toolchain_found: boolean; command: string; stdout: string; stderr: string; duration_ms: number; memory?: BuildMemoryUsage; }
+interface BuildResult { success: boolean; toolchain_found: boolean; command: string; stdout: string; stderr: string; duration_ms: number; error_kind?: string; memory?: BuildMemoryUsage; }
 
 let boards: BoardDef[] = [];
 let workspaceFiles: FileEntry[] = [];
@@ -471,10 +509,27 @@ async function sendSerialCommand(rawCmd: string) {
   const line = eolSel === "crlf" ? `${rawCmd}\r` : rawCmd;
   lastSentSerialCmd = rawCmd;
   try {
-    const res = await fetch("/api/serial/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ line, eol: eolSel }) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await approvedFetch(
+      "/api/serial/send",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ line }) },
+      buildApprovalRequest("serial_send", "serial", { line }),
+    );
+    if (!res.ok) throw new Error(await readApiError(res));
   } catch (err) {
     showToast(`Failed to send serial command: ${String(err)}`, "err");
+  }
+}
+
+async function sendSerialHex(hex: string) {
+  try {
+    const res = await approvedFetch(
+      "/api/serial/send",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hex }) },
+      buildApprovalRequest("serial_send", "serial", { hex }),
+    );
+    if (!res.ok) throw new Error(await readApiError(res));
+  } catch (err) {
+    showToast(`Failed to send HEX payload: ${String(err)}`, "err");
   }
 }
 
@@ -661,13 +716,24 @@ async function renameWorkspaceFile(item: FileEntry) {
       const d = await r.json();
       content = typeof d?.content === "string" ? d.content : "";
     }
-    const writeRes = await fetch("/api/file", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: target, content }),
-    });
-    if (!writeRes.ok) throw new Error(`HTTP ${writeRes.status}`);
-    await fetch(`/api/file?path=${encodeURIComponent(item.path)}`, { method: "DELETE" });
+    const writeRes = await approvedFetch(
+      "/api/file",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: target, content }),
+      },
+      buildApprovalRequest("write_file", target, { content }),
+    );
+    if (!writeRes.ok) throw new Error(await readApiError(writeRes));
+    const deleteRes = await approvedFetch(
+      `/api/file?path=${encodeURIComponent(item.path)}`,
+      { method: "DELETE" },
+      buildApprovalRequest("delete_file", item.path, {}),
+    );
+    if (!deleteRes.ok) {
+      throw new Error(`Created ${target} but failed to delete ${item.path}: ${await readApiError(deleteRes)}`);
+    }
     const tab = openTabs.find((t) => t.path === item.path);
     if (tab) {
       tab.path = target;
@@ -702,12 +768,16 @@ async function duplicateWorkspaceFile(item: FileEntry) {
       const d = await r.json();
       content = typeof d?.content === "string" ? d.content : "";
     }
-    const writeRes = await fetch("/api/file", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: clean, content }),
-    });
-    if (!writeRes.ok) throw new Error(`HTTP ${writeRes.status}`);
+    const writeRes = await approvedFetch(
+      "/api/file",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: clean, content }),
+      },
+      buildApprovalRequest("write_file", clean, { content }),
+    );
+    if (!writeRes.ok) throw new Error(await readApiError(writeRes));
     await loadFileTree(false);
     await openFile(clean);
     showToast(`Duplicated to ${clean}`, "ok");
@@ -771,8 +841,12 @@ function renderFileTree() {
         e.stopPropagation();
         if (!window.confirm(`Permanently delete "${item.path}"?`)) return;
         try {
-          const res = await fetch(`/api/file?path=${encodeURIComponent(item.path)}`, { method: "DELETE" });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const res = await approvedFetch(
+            `/api/file?path=${encodeURIComponent(item.path)}`,
+            { method: "DELETE" },
+            buildApprovalRequest("delete_file", item.path, {}),
+          );
+          if (!res.ok) throw new Error(await readApiError(res));
           const idx = openTabs.findIndex((t) => t.path === item.path);
           if (idx >= 0) openTabs.splice(idx, 1);
           if (activeFilePath === item.path) {
@@ -842,23 +916,28 @@ async function openFile(path: string) {
   await task;
 }
 
-async function saveActiveFile() {
+async function saveActiveFile(): Promise<boolean> {
   const tab = openTabs.find((t) => t.path === activeFilePath);
-  if (!tab) return;
+  if (!tab) return false;
   if (isSavingFile) {
     pendingSaveFile = true;
-    return;
+    return false;
   }
   isSavingFile = true;
   const contentSnapshot = editor.getContent();
   tab.content = contentSnapshot;
   saveStatusEl.textContent = "Saving...";
+  let saved = false;
   try {
-    const res = await fetch("/api/file", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: tab.path, content: contentSnapshot }),
-    });
+    const res = await approvedFetch(
+      "/api/file",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: tab.path, content: contentSnapshot }),
+      },
+      buildApprovalRequest("write_file", tab.path, { content: contentSnapshot }),
+    );
     if (res.ok) {
       tab.savedContent = contentSnapshot;
       if (editor.getContent() === contentSnapshot) {
@@ -867,9 +946,10 @@ async function saveActiveFile() {
       }
       renderEditorTabs();
       showToast(`Saved ${tab.name}`, "ok");
+      saved = true;
     } else {
       saveStatusEl.textContent = "Save failed";
-      showToast(`Failed to save file (HTTP ${res.status})`, "err");
+      showToast(`Failed to save file: ${await readApiError(res)}`, "err");
     }
   } catch (err) {
     saveStatusEl.textContent = "Save failed";
@@ -881,6 +961,7 @@ async function saveActiveFile() {
       void saveActiveFile();
     }
   }
+  return saved;
 }
 
 btnSave.addEventListener("click", saveActiveFile);
@@ -895,10 +976,14 @@ document.getElementById("form-new-file")!.addEventListener("submit", async (e) =
   if (!clean) return;
   const template = `// ${clean}\n#include <Arduino.h>\n\nvoid setup() {\n  Serial.begin(115200);\n  Serial.println("# ASTRO Sketch Ready");\n}\n\nvoid loop() {\n  static uint32_t lastMs = 0;\n  if (millis() - lastMs < 100UL) return;\n  lastMs = millis();\n}\n`;
   try {
-    const res = await fetch("/api/file", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: clean, content: template }) });
+    const res = await approvedFetch(
+      "/api/file",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: clean, content: template }) },
+      buildApprovalRequest("write_file", clean, { content: template }),
+    );
     closeModal("modal-new-file");
     if (res.ok) { await loadFileTree(false); await openFile(clean); showToast(`Created ${clean}`, "ok"); }
-    else { showToast(`Failed to create ${clean} (HTTP ${res.status})`, "err"); }
+    else { showToast(`Failed to create ${clean}: ${await readApiError(res)}`, "err"); }
   } catch (err) {
     closeModal("modal-new-file");
     showToast(`Create file failed: ${String(err)}`, "err");
@@ -933,9 +1018,13 @@ const libManager = new LibraryManagerWorkstation({
     showToast(`Loaded minimal example for ${libName}`, "ok");
   },
   onInstallBackend: async (name, version) => {
-    const spec = version ? `${name}@${version}` : name;
+    const spec = (version ? `${name}@${version}` : name).trim();
     try {
-      const r = await fetch("/api/libs/install", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: spec }) });
+      const r = await approvedFetch(
+        "/api/libs/install",
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: spec }) },
+        buildApprovalRequest("install_library", spec, {}),
+      );
       const parsed = await parseBuildResponse(r);
       const out = parsed.result;
       buildLogEl.textContent = `${out.command ? `$ ${out.command}\n\n` : ""}${out.stdout}${out.stderr ? (out.stdout ? "\n" : "") + out.stderr : ""}`;
@@ -945,8 +1034,14 @@ const libManager = new LibraryManagerWorkstation({
     }
   },
   onInstallCustomBackend: async (kind, source) => {
+    const cleanKind = kind.trim();
+    const cleanSource = source.trim();
     try {
-      const r = await fetch("/api/libs/install-custom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, source }) });
+      const r = await approvedFetch(
+        "/api/libs/install-custom",
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: cleanKind, source: cleanSource }) },
+        buildApprovalRequest("install_custom_library", cleanSource, { kind: cleanKind, source: cleanSource }),
+      );
       const parsed = await parseBuildResponse(r);
       const out = parsed.result;
       buildLogEl.textContent = `${out.command ? `$ ${out.command}\n\n` : ""}${out.stdout}${out.stderr ? (out.stdout ? "\n" : "") + out.stderr : ""}`;
@@ -972,8 +1067,14 @@ document.getElementById("form-custom-lib")?.addEventListener("submit", async (e)
   if (!source) return;
   closeModal("modal-custom-lib");
   showToast("Installing custom library...", "info");
+  const cleanKind = kind.trim();
+  const cleanSource = source.trim();
   try {
-    const r = await fetch("/api/libs/install-custom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, source }) });
+    const r = await approvedFetch(
+      "/api/libs/install-custom",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: cleanKind, source: cleanSource }) },
+      buildApprovalRequest("install_custom_library", cleanSource, { kind: cleanKind, source: cleanSource }),
+    );
     const parsed = await parseBuildResponse(r);
     const out = parsed.result;
     buildLogEl.textContent = `${out.command ? `$ ${out.command}\n\n` : ""}${out.stdout}${out.stderr ? (out.stdout ? "\n" : "") + out.stderr : ""}`;
@@ -987,7 +1088,13 @@ document.getElementById("form-custom-lib")?.addEventListener("submit", async (e)
 
 async function runBuild(endpoint: "/api/compile" | "/api/upload"): Promise<BuildResult | null> {
   const tab = openTabs.find((t) => t.path === activeFilePath);
-  if (tab?.dirty) await saveActiveFile();
+  if (tab?.dirty) {
+    const saved = await saveActiveFile();
+    if (!saved) {
+      showToast("Save failed; build aborted to avoid compiling stale code.", "err");
+      return null;
+    }
+  }
   if (!activeFilePath) return null;
   setViewMode(appEl.dataset.view === "split" ? "split" : "code");
   switchDock("build");
@@ -995,7 +1102,18 @@ async function runBuild(endpoint: "/api/compile" | "/api/upload"): Promise<Build
   buildLogEl.textContent = endpoint === "/api/upload" ? `Flashing ${activeFilePath}...\n` : `Compiling ${activeFilePath}...\n`;
   try {
     const port = selSource.value.startsWith("serial:") ? selSource.value.replace("serial:", "") : null;
-    const res = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ file_path: activeFilePath, fqbn: selBoard.value, port }) });
+    if (endpoint === "/api/upload" && !port) {
+      showToast("Select a USB serial port before flashing", "err");
+      return null;
+    }
+    const payload = { file_path: activeFilePath, fqbn: selBoard.value, port };
+    const res = endpoint === "/api/upload" && port
+      ? await approvedFetch(
+          endpoint,
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
+          buildApprovalRequest("upload_sketch", port, { file_path: activeFilePath, fqbn: selBoard.value, port }),
+        )
+      : await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     const parsed = await parseBuildResponse(res);
     const result = parsed.result;
     const fullOut = `${result.stdout || ""}\n${result.stderr || ""}`;
@@ -1049,6 +1167,7 @@ async function runBuild(endpoint: "/api/compile" | "/api/upload"): Promise<Build
     return result;
   } catch (err) {
     buildLogEl.textContent = `Build error: ${String(err)}`;
+    showToast(`Build error: ${String(err)}`, "err");
     return null;
   } finally {
     btnVerify.disabled = false; btnFlash.disabled = false;
@@ -1100,12 +1219,21 @@ async function connectActiveTransport() {
   const val = selSource.value;
   const baud = parseInt(selBaud?.value || "115200", 10) || 115200;
   let body: Record<string, unknown> = { mode: "demo", rate_hz: 1000 };
-  if (val.startsWith("serial:")) body = { mode: "serial", port: val.replace("serial:", ""), baud };
-  else if (val.startsWith("udp:")) body = { mode: "udp", udp_addr: val.replace("udp:", "") };
+  let approvalSpec: ApprovalSpec | null = null;
+  if (val.startsWith("serial:")) {
+    const port = val.replace("serial:", "");
+    body = { mode: "serial", port, baud };
+    approvalSpec = buildApprovalRequest("connect_serial", port, { mode: "serial", port, baud });
+  } else if (val.startsWith("udp:")) {
+    const addr = val.replace("udp:", "");
+    body = { mode: "udp", udp_addr: addr };
+    approvalSpec = buildApprovalRequest("connect_udp", addr, { mode: "udp", udp_addr: addr });
+  }
   try {
-    const res = await fetch("/api/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const init: RequestInit = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    const res = approvalSpec ? await approvedFetch("/api/connect", init, approvalSpec) : await fetch("/api/connect", init);
     if (res.ok) { timestamps.length = 0; channelBuffers = []; fetchStatus(); showToast(`Switched transport to ${val}${val.startsWith("serial:") ? ` @ ${baud}` : ""}`, "ok"); }
-    else { showToast(`Failed to switch transport (HTTP ${res.status})`, "err"); }
+    else { showToast(`Failed to switch transport: ${await readApiError(res)}`, "err"); }
   } catch (err) {
     showToast(`Transport switch error: ${String(err)}`, "err");
   }
@@ -1354,7 +1482,7 @@ function connectConsoleWs() {
   if (consoleWs && (consoleWs.readyState === WebSocket.OPEN || consoleWs.readyState === WebSocket.CONNECTING)) return;
   if (consoleReconnectTimer !== null) { window.clearTimeout(consoleReconnectTimer); consoleReconnectTimer = null; }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${proto}//${location.host}/ws/console`);
+  const socket = new WebSocket(appendTokenToWsUrl(`${proto}//${location.host}/ws/console`, getStoredAuthToken()));
   consoleWs = socket;
   socket.onopen = () => { consoleRetryCount = 0; };
   socket.onmessage = (ev) => { if (typeof ev.data === "string") appendSerialLine(ev.data); };
@@ -1412,8 +1540,8 @@ serialForm.addEventListener("submit", async (e) => {
       showToast(parsed.error, "err");
       return;
     }
-    const payloadStr = String.fromCharCode(...parsed.bytes);
-    await sendSerialCommand(payloadStr);
+    const hex = parsed.bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+    await sendSerialHex(hex);
     appendSerialLine(`>>> [HEX TX] ${parsed.hexLabel}`);
   } else {
     await sendSerialCommand(raw);
@@ -1508,7 +1636,7 @@ function connectTelemetryWs() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   if (wsReconnectTimer !== null) { window.clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${proto}//${location.host}/ws`);
+  const socket = new WebSocket(appendTokenToWsUrl(`${proto}//${location.host}/ws`, getStoredAuthToken()));
   socket.binaryType = "arraybuffer";
   ws = socket;
   socket.onopen = () => {
@@ -2068,10 +2196,15 @@ function runStaticLinter() {
           btn.disabled = true;
           btn.textContent = `Installing ${libName}...`;
           try {
-            const r = await fetch("/api/libs/install", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: libName }) });
-            const res = await r.json();
-            showToast(res.success ? `Installed ${libName}` : `Install failed: ${res.stderr || "check arduino-cli"}`, res.success ? "ok" : "err");
-            btn.textContent = res.success ? `OK: ${libName}` : `Retry ${libName}`;
+            const cleanLib = libName.trim();
+            const r = await approvedFetch(
+              "/api/libs/install",
+              { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: cleanLib }) },
+              buildApprovalRequest("install_library", cleanLib, {}),
+            );
+            const parsed = await parseBuildResponse(r);
+            showToast(parsed.ok ? `Installed ${cleanLib}` : `Install failed: ${parsed.message}`, parsed.ok ? "ok" : "err");
+            btn.textContent = parsed.ok ? `OK: ${cleanLib}` : `Retry ${cleanLib}`;
           } catch (e) {
             showToast(`Library install error: ${String(e)}`, "err");
             btn.textContent = `Retry ${libName}`;
@@ -2252,16 +2385,26 @@ document.getElementById("form-ota")?.addEventListener("submit", async (e) => {
   if (!ip) return;
   closeModal("modal-ota");
   const tab = openTabs.find((t) => t.path === activeFilePath);
-  if (tab?.dirty) await saveActiveFile();
+  if (tab?.dirty) {
+    const saved = await saveActiveFile();
+    if (!saved) {
+      showToast("Save failed; OTA flash aborted to avoid flashing stale code.", "err");
+      return;
+    }
+  }
   setViewMode("code");
   switchDock("build");
   buildLogEl.textContent = `Flashing ${activeFilePath} over Wi-Fi OTA to ${ip}...\n`;
   try {
-    const res = await fetch("/api/upload-ota", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ file_path: activeFilePath, fqbn: selBoard.value, host_ip: ip }),
-    });
+    const res = await approvedFetch(
+      "/api/upload-ota",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_path: activeFilePath, fqbn: selBoard.value, host_ip: ip }),
+      },
+      buildApprovalRequest("upload_ota", ip, { file_path: activeFilePath, fqbn: selBoard.value, host_ip: ip }),
+    );
     const parsed = await parseBuildResponse(res);
     const out = parsed.result;
     const hdr = out.success ? `OK: OTA SUCCESS (${out.duration_ms} ms)` : parsed.conflict ? "WARN: BUSY (409 Conflict)" : `ERR: OTA FAILED (${out.duration_ms} ms)`;
@@ -2332,6 +2475,28 @@ btnClearDiff?.addEventListener("click", () => {
   btnClearDiff.classList.add("hidden");
   document.getElementById("csv-diff-banner")?.classList.add("hidden");
   showToast("Cleared CSV diff overlay", "info");
+});
+const btnExportCsv = document.getElementById("btn-export-csv") as HTMLButtonElement | null;
+btnExportCsv?.addEventListener("click", async () => {
+  btnExportCsv.disabled = true;
+  try {
+    const res = await fetch("/api/export.csv");
+    if (!res.ok) throw new Error(await readApiError(res));
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "astro_telemetry.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast("Exported telemetry CSV", "ok");
+  } catch (err) {
+    showToast(`CSV export failed: ${String(err)}`, "err");
+  } finally {
+    btnExportCsv.disabled = false;
+  }
 });
 
 // === PHASE 4: CUSTOM 3D ROBOT CHASSIS (.STL / .OBJ) & PRESET RIGS ===
@@ -2415,14 +2580,30 @@ async function executeAgentAction(action: AgentAction): Promise<{ ok: boolean; o
       case "replace_sketch": {
         const code = String(a.code || "");
         if (!code) return { ok: false, output: "Empty code provided." };
+        if (!activeFilePath) return { ok: false, output: "No active sketch file is open." };
+        const originPath = activeFilePath;
+        const originTab = openTabs.find((t) => t.path === originPath);
         const prevCode = editor.getContent();
+        const prevTabContent = originTab?.content;
+        const prevTabDirty = originTab?.dirty;
         try {
-          sessionStorage.setItem("astro_last_agent_backup", JSON.stringify({ path: activeFilePath, content: prevCode, ts: Date.now() }));
+          sessionStorage.setItem("astro_last_agent_backup", JSON.stringify({ path: originPath, content: prevCode, ts: Date.now() }));
         } catch { /* ignore quota */ }
         editor.setContent(code);
-        await saveActiveFile();
+        const saved = await saveActiveFile();
+        if (!saved) {
+          if (originTab) {
+            originTab.content = prevTabContent ?? prevCode;
+            originTab.dirty = prevTabDirty ?? true;
+          }
+          if (activeFilePath === originPath) {
+            editor.setContent(prevCode);
+          }
+          renderEditorTabs();
+          return { ok: false, output: "Failed to save sketch; previous editor content restored." };
+        }
         runStaticLinter();
-        return { ok: true, output: `Updated & saved ${activeFilePath || "active sketch"} (${code.split("\n").length} lines · backup ready).`, previousCode: prevCode };
+        return { ok: true, output: `Updated & saved ${originPath} (${code.split("\n").length} lines · backup ready).`, previousCode: prevCode };
       }
       case "insert_code": {
         const code = String(a.code || "");
@@ -2448,9 +2629,13 @@ async function executeAgentAction(action: AgentAction): Promise<{ ok: boolean; o
         return { ok: true, output: `Switched target board to ${target.name}.` };
       }
       case "install_library": {
-        const name = String(a.name || "");
-        if (!name.trim()) return { ok: false, output: "Library name is required." };
-        const r = await fetch("/api/libs/install", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+        const name = String(a.name || "").trim();
+        if (!name) return { ok: false, output: "Library name is required." };
+        const r = await approvedFetch(
+          "/api/libs/install",
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) },
+          buildApprovalRequest("install_library", name, {}),
+        );
         const parsed = await parseBuildResponse(r);
         return { ok: parsed.ok, output: parsed.ok ? `Installed ${name}` : (parsed.conflict ? parsed.message : parsed.result.stderr.slice(0, 600)) };
       }
@@ -2465,9 +2650,22 @@ async function executeAgentAction(action: AgentAction): Promise<{ ok: boolean; o
         return { ok: true, output: `Loaded Circuit Lab preset '${preset}'.` };
       }
       case "switch_transport": {
-        const mode = String(a.mode || "demo");
-        const r = await fetch("/api/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, rate_hz: 1000 }) });
-        if (!r.ok) return { ok: false, output: `Failed to switch transport (HTTP ${r.status}).` };
+        const mode = String(a.mode || "demo").trim().toLowerCase();
+        if (mode === "serial") {
+          return { ok: false, output: "Serial transport requires an explicit port; select it in the toolbar." };
+        }
+        let r: Response;
+        if (mode === "udp") {
+          const addr = "0.0.0.0:9000";
+          r = await approvedFetch(
+            "/api/connect",
+            { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, udp_addr: addr, rate_hz: 1000 }) },
+            buildApprovalRequest("connect_udp", addr, { mode: "udp", udp_addr: addr }),
+          );
+        } else {
+          r = await fetch("/api/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, rate_hz: 1000 }) });
+        }
+        if (!r.ok) return { ok: false, output: `Failed to switch transport: ${await readApiError(r)}` };
         await fetchStatus();
         return { ok: true, output: `Switched telemetry transport to ${mode.toUpperCase()}.` };
       }
@@ -2479,8 +2677,13 @@ async function executeAgentAction(action: AgentAction): Promise<{ ok: boolean; o
       }
       case "send_serial": {
         const line = String(a.line || "");
-        const r = await fetch("/api/serial/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ line }) });
-        if (!r.ok) return { ok: false, output: `Serial send failed (HTTP ${r.status}).` };
+        if (!line) return { ok: false, output: "Serial command line is required." };
+        const r = await approvedFetch(
+          "/api/serial/send",
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ line }) },
+          buildApprovalRequest("serial_send", "serial", { line }),
+        );
+        if (!r.ok) return { ok: false, output: `Serial send failed: ${await readApiError(r)}` };
         return { ok: true, output: `Sent serial command: ${line}` };
       }
       case "run_usb_doctor": {
@@ -2610,7 +2813,7 @@ function renderCustomMacros() {
     btn.textContent = m.label;
     btn.title = `${m.cmd} (Right-click to remove)`;
     btn.addEventListener("click", async () => {
-      await fetch("/api/serial/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ line: m.cmd }) });
+      await sendSerialCommand(m.cmd);
     });
     btn.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
@@ -2720,11 +2923,15 @@ async function openToolchainManager() {
       btn.textContent = "INSTALLING...";
       showToast(`Installing ${coreId} core (may take 1–2 min)...`, "info");
       try {
-        const r = await fetch("/api/toolchain/install-core", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ core_id: coreId }),
-        });
+        const r = await approvedFetch(
+          "/api/toolchain/install-core",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ core_id: coreId }),
+          },
+          buildApprovalRequest("install_core", coreId, {}),
+        );
         const parsed = await parseBuildResponse(r);
         const out = parsed.result;
         buildLogEl.textContent = `${out.command ? `$ ${out.command}\n\n` : ""}${out.stdout}${out.stderr ? (out.stdout ? "\n" : "") + out.stderr : ""}`;

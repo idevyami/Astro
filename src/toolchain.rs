@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::time::Instant;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+
+const MAX_CLI_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardDefinition {
@@ -59,8 +63,23 @@ pub struct BuildResult {
     pub stdout: String,
     pub stderr: String,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory: Option<BuildMemoryUsage>,
+}
+
+fn invalid_input_result(message: String) -> BuildResult {
+    BuildResult {
+        success: false,
+        toolchain_found: true,
+        command: String::new(),
+        stdout: String::new(),
+        stderr: message,
+        duration_ms: 0,
+        error_kind: Some("invalid_input".to_string()),
+        memory: None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,9 +213,11 @@ pub fn curated_robotics_libraries() -> Vec<LibraryInfo> {
 }
 
 pub async fn detect_arduino_cli() -> Option<String> {
-    let out = Command::new("arduino-cli").arg("version").output().await.ok()?;
+    let out = run_command_bounded("arduino-cli", &["version"], 5)
+        .await
+        .ok()?;
     if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Some(out.stdout.trim().to_string())
     } else {
         None
     }
@@ -225,21 +246,28 @@ pub async fn search_libraries(query: &str) -> Result<Vec<LibraryInfo>, String> {
         return Ok(curated_robotics_libraries());
     }
 
-    let out = Command::new("arduino-cli")
-        .args(["lib", "search", trimmed, "--format", "json"])
-        .output()
-        .await
-        .map_err(|_| {
+    let out = run_command_bounded(
+        "arduino-cli",
+        &["lib", "search", trimmed, "--format", "json"],
+        15,
+    )
+    .await
+    .map_err(|err| match err {
+        BoundedError::Spawn(e) if e.kind() == std::io::ErrorKind::NotFound => {
             "arduino-cli not detected in PATH — showing matching curated robotics libraries."
                 .to_string()
-        })?;
+        }
+        BoundedError::Spawn(e) => format!("Failed to launch arduino-cli: {}", e),
+        BoundedError::Timeout => "arduino-cli library search timed out.".to_string(),
+        BoundedError::Wait(e) => format!("Failed while waiting for arduino-cli: {}", e),
+    })?;
 
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).to_string());
+        return Err(out.stderr);
     }
 
     let val: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid JSON: {}", e))?;
+        serde_json::from_str(&out.stdout).map_err(|e| format!("Invalid JSON: {}", e))?;
 
     let mut results = Vec::new();
     if let Some(libs) = val.get("libraries").and_then(|v| v.as_array()) {
@@ -299,13 +327,30 @@ pub fn validate_library_name(name: &str) -> Result<&str, String> {
     if trimmed.chars().any(|c| c.is_control()) {
         return Err("Library name contains invalid control characters.".to_string());
     }
+    if trimmed.contains("..")
+        || !trimmed.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, ' ' | '_' | '-' | '.' | '+' | '@' | '(' | ')' | '#')
+        })
+    {
+        return Err(format!(
+            "Library name '{}' contains invalid characters.",
+            trimmed
+        ));
+    }
     Ok(trimmed)
 }
 
-pub fn validate_custom_library<'a>(kind: &'a str, source: &'a str) -> Result<(&'a str, &'a str), String> {
+pub fn validate_custom_library<'a>(
+    kind: &'a str,
+    source: &'a str,
+) -> Result<(&'a str, &'a str), String> {
     let clean_kind = kind.trim();
     if clean_kind != "git" && clean_kind != "zip" {
-        return Err(format!("Invalid custom library kind '{}'. Expected 'git' or 'zip'.", kind));
+        return Err(format!(
+            "Invalid custom library kind '{}'. Expected 'git' or 'zip'.",
+            kind
+        ));
     }
     let clean_source = source.trim();
     if clean_source.is_empty() {
@@ -315,7 +360,15 @@ pub fn validate_custom_library<'a>(kind: &'a str, source: &'a str) -> Result<(&'
         return Err("Library source is too long (max 512 characters).".to_string());
     }
     if clean_source.starts_with('-') || clean_source.chars().any(|c| c.is_control()) {
-        return Err("Library source contains invalid characters or leading '-'.".to_string());
+        return Err(
+            "Library source contains invalid control characters or a leading '-'.".to_string(),
+        );
+    }
+    if clean_kind == "git" && clean_source.chars().any(|c| c.is_whitespace()) {
+        return Err("Git library source cannot contain whitespace.".to_string());
+    }
+    if clean_kind == "zip" && !clean_source.to_ascii_lowercase().ends_with(".zip") {
+        return Err("ZIP library source must point to a .zip file.".to_string());
     }
     if clean_kind == "git"
         && !clean_source.starts_with("https://")
@@ -323,7 +376,9 @@ pub fn validate_custom_library<'a>(kind: &'a str, source: &'a str) -> Result<(&'
         && !clean_source.starts_with("git://")
         && !clean_source.starts_with("ssh://")
     {
-        return Err("Git library source must start with https://, http://, git://, or ssh://.".to_string());
+        return Err(
+            "Git library source must start with https://, http://, git://, or ssh://.".to_string(),
+        );
     }
     Ok((clean_kind, clean_source))
 }
@@ -331,7 +386,9 @@ pub fn validate_custom_library<'a>(kind: &'a str, source: &'a str) -> Result<(&'
 pub fn validate_core_id(core_id: &str) -> Result<&str, String> {
     let trimmed = core_id.trim();
     if trimmed.is_empty() {
-        return Err("Board core ID cannot be empty (e.g. 'esp32:esp32' or 'arduino:avr').".to_string());
+        return Err(
+            "Board core ID cannot be empty (e.g. 'esp32:esp32' or 'arduino:avr').".to_string(),
+        );
     }
     if trimmed.len() > 128 || trimmed.starts_with('-') {
         return Err(format!("Invalid board core ID '{}'.", trimmed));
@@ -340,13 +397,19 @@ pub fn validate_core_id(core_id: &str) -> Result<&str, String> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.' | '@'))
     {
-        return Err(format!("Board core ID '{}' contains invalid characters.", trimmed));
+        return Err(format!(
+            "Board core ID '{}' contains invalid characters.",
+            trimmed
+        ));
     }
     let base = trimmed.split('@').next().unwrap_or("");
     let mut parts = base.split(':');
     match (parts.next(), parts.next(), parts.next()) {
         (Some(pkg), Some(arch), None) if !pkg.is_empty() && !arch.is_empty() => Ok(trimmed),
-        _ => Err(format!("Invalid board core ID '{}'. Expected format 'packager:arch' (e.g. esp32:esp32).", trimmed)),
+        _ => Err(format!(
+            "Invalid board core ID '{}'. Expected format 'packager:arch' (e.g. esp32:esp32).",
+            trimmed
+        )),
     }
 }
 
@@ -362,13 +425,19 @@ pub fn validate_fqbn(fqbn: &str) -> Result<&str, String> {
         return Err(format!("Invalid board FQBN '{}'.", trimmed));
     }
     if trimmed.chars().any(|c| c.is_whitespace()) {
-        return Err(format!("Board FQBN '{}' contains invalid whitespace.", trimmed));
+        return Err(format!(
+            "Board FQBN '{}' contains invalid whitespace.",
+            trimmed
+        ));
     }
     if !trimmed
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.' | '=' | ','))
     {
-        return Err(format!("Board FQBN '{}' contains invalid characters.", trimmed));
+        return Err(format!(
+            "Board FQBN '{}' contains invalid characters.",
+            trimmed
+        ));
     }
     let parts: Vec<&str> = trimmed.split(':').collect();
     if parts.len() < 3 || parts.len() > 4 {
@@ -391,7 +460,10 @@ pub fn validate_fqbn(fqbn: &str) -> Result<&str, String> {
     }
     if let Some(opts) = parts.get(3) {
         if opts.is_empty() {
-            return Err(format!("Invalid board FQBN '{}': trailing ':' with empty options.", trimmed));
+            return Err(format!(
+                "Invalid board FQBN '{}': trailing ':' with empty options.",
+                trimmed
+            ));
         }
     }
     Ok(trimmed)
@@ -409,7 +481,13 @@ pub fn validate_serial_port(port: &str) -> Result<&str, String> {
         return Err(format!("Invalid serial port '{}'.", trimmed));
     }
     if trimmed.chars().any(|c| c.is_whitespace()) {
-        return Err(format!("Serial port '{}' contains invalid whitespace.", trimmed));
+        return Err(format!(
+            "Serial port '{}' contains invalid whitespace.",
+            trimmed
+        ));
+    }
+    if trimmed.contains("..") {
+        return Err(format!("Invalid serial port '{}'.", trimmed));
     }
     Ok(trimmed)
 }
@@ -417,7 +495,10 @@ pub fn validate_serial_port(port: &str) -> Result<&str, String> {
 pub fn validate_ota_host(host: &str) -> Result<&str, String> {
     let trimmed = host.trim();
     if trimmed.is_empty() {
-        return Err("OTA host IP or hostname is required (e.g. 192.168.1.42 or esp32-robot.local).".to_string());
+        return Err(
+            "OTA host IP or hostname is required (e.g. 192.168.1.42 or esp32-robot.local)."
+                .to_string(),
+        );
     }
     if trimmed.len() > 253 || trimmed.starts_with('-') {
         return Err(format!("Invalid OTA host '{}'.", trimmed));
@@ -445,17 +526,7 @@ pub async fn install_library(name: &str) -> BuildResult {
     let start = Instant::now();
     let clean = match validate_library_name(name) {
         Ok(n) => n,
-        Err(e) => {
-            return BuildResult {
-                success: false,
-                toolchain_found: true,
-                command: String::new(),
-                stdout: String::new(),
-                stderr: e,
-                duration_ms: 0,
-                memory: None,
-            };
-        }
+        Err(e) => return invalid_input_result(e),
     };
     let cmd_str = format!("arduino-cli lib install \"{}\"", clean);
     run_cli_cmd(&["lib", "install", clean], cmd_str, start).await
@@ -465,17 +536,7 @@ pub async fn install_library_custom(kind: &str, source: &str) -> BuildResult {
     let start = Instant::now();
     let (clean_kind, clean_source) = match validate_custom_library(kind, source) {
         Ok(pair) => pair,
-        Err(e) => {
-            return BuildResult {
-                success: false,
-                toolchain_found: true,
-                command: String::new(),
-                stdout: String::new(),
-                stderr: e,
-                duration_ms: 0,
-                memory: None,
-            };
-        }
+        Err(e) => return invalid_input_result(e),
     };
     let flag = if clean_kind == "zip" {
         "--zip-path"
@@ -522,7 +583,11 @@ pub fn parse_memory_usage(stdout: &str) -> Option<BuildMemoryUsage> {
                 flash_pct: ((fu as f64 / fm as f64) * 100.0) as f32,
                 ram_used: ru,
                 ram_max: rm,
-                ram_pct: if rm > 0 { ((ru as f64 / rm as f64) * 100.0) as f32 } else { 0.0 },
+                ram_pct: if rm > 0 {
+                    ((ru as f64 / rm as f64) * 100.0) as f32
+                } else {
+                    0.0
+                },
                 delta: None,
                 top_symbols: Vec::new(),
             })
@@ -582,7 +647,9 @@ pub fn enhance_cli_error(stderr: &str, stdout: &str, fqbn: Option<&str>, is_ota:
             .and_then(|f| {
                 let mut parts = f.split(':');
                 match (parts.next(), parts.next()) {
-                    (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => Some(format!("{}:{}", a, b)),
+                    (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+                        Some(format!("{}:{}", a, b))
+                    }
                     _ => None,
                 }
             })
@@ -617,44 +684,202 @@ pub fn enhance_cli_error(stderr: &str, stdout: &str, fqbn: Option<&str>, is_ota:
     out
 }
 
+struct BoundedOutput {
+    status: std::process::ExitStatus,
+    stdout: String,
+    stderr: String,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
+}
+
+enum BoundedError {
+    Spawn(std::io::Error),
+    Timeout,
+    Wait(std::io::Error),
+}
+
+async fn read_capped<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() < limit {
+                    let take = (limit - out.len()).min(n);
+                    out.extend_from_slice(&buf[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (out, truncated)
+}
+
+/// Runs an external program with a hard timeout, bounded stdout/stderr capture, and
+/// child-process cleanup on timeout or cancellation.
+async fn run_command_bounded(
+    program: &str,
+    args: &[&str],
+    timeout_secs: u64,
+) -> Result<BoundedOutput, BoundedError> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(BoundedError::Spawn)?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| BoundedError::Spawn(std::io::Error::other("missing stdout pipe")))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| BoundedError::Spawn(std::io::Error::other("missing stderr pipe")))?;
+
+    let result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+        let (status, out, err) = tokio::join!(
+            child.wait(),
+            read_capped(stdout, MAX_CLI_OUTPUT_BYTES),
+            read_capped(stderr, MAX_CLI_OUTPUT_BYTES)
+        );
+        (status, out, err)
+    })
+    .await;
+
+    match result {
+        Ok((Ok(status), (out, out_trunc), (err, err_trunc))) => Ok(BoundedOutput {
+            status,
+            stdout: String::from_utf8_lossy(&out).to_string(),
+            stderr: String::from_utf8_lossy(&err).to_string(),
+            stdout_truncated: out_trunc,
+            stderr_truncated: err_trunc,
+        }),
+        Ok((Err(e), _, _)) => Err(BoundedError::Wait(e)),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(BoundedError::Timeout)
+        }
+    }
+}
+
+fn classify_cli_failure(stderr: &str, stdout: &str, args: &[&str]) -> &'static str {
+    let combined = format!("{}\n{}", stderr, stdout).to_lowercase();
+    let device_unavailable = combined.contains("access is denied")
+        || combined.contains("permissionerror")
+        || combined.contains("could not open port")
+        || combined.contains("port is busy")
+        || combined.contains("resource busy")
+        || combined.contains("device or resource busy")
+        || combined.contains("ser_open(): can't open device");
+    if device_unavailable {
+        return "device_unavailable";
+    }
+    match args.first().copied() {
+        Some("compile") if args.contains(&"--upload") => "upload_failed",
+        Some("compile") => "compile_failed",
+        Some("lib") | Some("core") => "install_failed",
+        _ => "command_failed",
+    }
+}
+
 async fn run_cli_cmd_with_timeout(
     args: &[&str],
     cmd_str: String,
     start: Instant,
     timeout_secs: u64,
 ) -> BuildResult {
-    let mut cmd = Command::new("arduino-cli");
-    cmd.args(args).kill_on_drop(true);
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output()).await {
-        Ok(Ok(out)) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let memory = parse_memory_usage(&stdout);
+    match run_command_bounded("arduino-cli", args, timeout_secs).await {
+        Ok(out) => {
+            let mut stdout = out.stdout;
+            let mut stderr = out.stderr;
+            if out.stdout_truncated {
+                stdout.push_str("\n... [stdout truncated at 2 MiB]");
+            }
+            if out.stderr_truncated {
+                stderr.push_str("\n... [stderr truncated at 2 MiB]");
+            }
+            let success = out.status.success();
+            let error_kind = if success {
+                None
+            } else {
+                Some(classify_cli_failure(&stderr, &stdout, args).to_string())
+            };
+            let memory = if success {
+                parse_memory_usage(&stdout)
+            } else {
+                None
+            };
             BuildResult {
-                success: out.status.success(),
+                success,
                 toolchain_found: true,
                 command: cmd_str,
                 stdout,
-                stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+                stderr,
                 duration_ms: start.elapsed().as_millis() as u64,
+                error_kind,
                 memory,
             }
         }
-        Ok(Err(_)) => BuildResult {
-            success: false,
-            toolchain_found: false,
-            command: cmd_str,
-            stdout: String::new(),
-            stderr: "arduino-cli is not installed in PATH.\n\nInstall it in 10 seconds:\n  winget install ArduinoSA.CLI\n  arduino-cli config set library.enable_unsafe_install true".to_string(),
-            duration_ms: start.elapsed().as_millis() as u64,
-            memory: None,
-        },
-        Err(_) => BuildResult {
+        Err(BoundedError::Spawn(e)) => {
+            let (toolchain_found, error_kind, stderr) = match e.kind() {
+                std::io::ErrorKind::NotFound => (
+                    false,
+                    "toolchain_missing",
+                    "arduino-cli is not installed in PATH.\n\nInstall it in 10 seconds:\n  winget install ArduinoSA.CLI\n  arduino-cli config set library.enable_unsafe_install true".to_string(),
+                ),
+                std::io::ErrorKind::PermissionDenied => (
+                    true,
+                    "permission_denied",
+                    format!("Permission denied while launching arduino-cli: {}", e),
+                ),
+                _ => (
+                    true,
+                    "spawn_failed",
+                    format!("Failed to launch arduino-cli: {}", e),
+                ),
+            };
+            BuildResult {
+                success: false,
+                toolchain_found,
+                command: cmd_str,
+                stdout: String::new(),
+                stderr,
+                duration_ms: start.elapsed().as_millis() as u64,
+                error_kind: Some(error_kind.to_string()),
+                memory: None,
+            }
+        }
+        Err(BoundedError::Timeout) => BuildResult {
             success: false,
             toolchain_found: true,
             command: cmd_str,
             stdout: String::new(),
-            stderr: format!("Command timed out after {} seconds. Check your internet connection, USB cable, or retry.", timeout_secs),
+            stderr: format!(
+                "Command timed out after {} seconds. Check your internet connection, USB cable, or retry.",
+                timeout_secs
+            ),
             duration_ms: start.elapsed().as_millis() as u64,
+            error_kind: Some("timeout".to_string()),
+            memory: None,
+        },
+        Err(BoundedError::Wait(e)) => BuildResult {
+            success: false,
+            toolchain_found: true,
+            command: cmd_str,
+            stdout: String::new(),
+            stderr: format!("Failed while waiting for arduino-cli: {}", e),
+            duration_ms: start.elapsed().as_millis() as u64,
+            error_kind: Some("spawn_failed".to_string()),
             memory: None,
         },
     }
@@ -689,13 +914,11 @@ pub async fn list_board_cores() -> Vec<CoreStatus> {
         },
     ];
 
-    if let Ok(out) = Command::new("arduino-cli")
-        .args(["core", "list", "--format", "json"])
-        .output()
-        .await
+    if let Ok(out) =
+        run_command_bounded("arduino-cli", &["core", "list", "--format", "json"], 10).await
     {
         if out.status.success() {
-            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&out.stdout) {
                 let arr = val
                     .as_array()
                     .or_else(|| val.get("platforms").and_then(|p| p.as_array()));
@@ -723,17 +946,7 @@ pub async fn install_board_core(core_id: &str) -> BuildResult {
     let start = Instant::now();
     let clean_core = match validate_core_id(core_id) {
         Ok(c) => c,
-        Err(e) => {
-            return BuildResult {
-                success: false,
-                toolchain_found: true,
-                command: String::new(),
-                stdout: String::new(),
-                stderr: e,
-                duration_ms: 0,
-                memory: None,
-            };
-        }
+        Err(e) => return invalid_input_result(e),
     };
     let extra_url = match clean_core {
         "esp32:esp32" => Some("https://espressif.github.io/arduino-esp32/package_esp32_index.json"),
@@ -742,12 +955,16 @@ pub async fn install_board_core(core_id: &str) -> BuildResult {
     };
 
     if let Some(url) = extra_url {
-        let mut idx_cmd = Command::new("arduino-cli");
-        idx_cmd
-            .args(["core", "update-index", "--additional-urls", url])
-            .kill_on_drop(true);
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), idx_cmd.output()).await;
-        let cmd_str = format!("arduino-cli core install {} --additional-urls {}", clean_core, url);
+        let _ = run_command_bounded(
+            "arduino-cli",
+            &["core", "update-index", "--additional-urls", url],
+            60,
+        )
+        .await;
+        let cmd_str = format!(
+            "arduino-cli core install {} --additional-urls {}",
+            clean_core, url
+        );
         return run_cli_cmd_with_timeout(
             &["core", "install", clean_core, "--additional-urls", url],
             cmd_str,
@@ -757,9 +974,7 @@ pub async fn install_board_core(core_id: &str) -> BuildResult {
         .await;
     }
 
-    let mut idx_cmd = Command::new("arduino-cli");
-    idx_cmd.args(["core", "update-index"]).kill_on_drop(true);
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(60), idx_cmd.output()).await;
+    let _ = run_command_bounded("arduino-cli", &["core", "update-index"], 60).await;
     let cmd_str = format!("arduino-cli core install {}", clean_core);
     run_cli_cmd_with_timeout(&["core", "install", clean_core], cmd_str, start, 300).await
 }
@@ -768,18 +983,14 @@ pub async fn compile_sketch(sketch_dir: &Path, fqbn: &str) -> BuildResult {
     let start = Instant::now();
     let fqbn = match validate_fqbn(fqbn) {
         Ok(f) => f,
-        Err(e) => {
-            return BuildResult {
-                success: false,
-                toolchain_found: true,
-                command: String::new(),
-                stdout: String::new(),
-                stderr: e,
-                duration_ms: 0,
-                memory: None,
-            };
-        }
+        Err(e) => return invalid_input_result(e),
     };
+    if !sketch_dir.is_dir() {
+        return invalid_input_result(format!(
+            "Sketch directory '{}' does not exist or is not a directory.",
+            sketch_dir.display()
+        ));
+    }
     let dir_str = sketch_dir.display().to_string();
     let build_out = sketch_dir.join(".astro_build");
     let build_str = build_out.display().to_string();
@@ -788,7 +999,14 @@ pub async fn compile_sketch(sketch_dir: &Path, fqbn: &str) -> BuildResult {
         fqbn, build_str, dir_str
     );
     let mut res = run_cli_cmd(
-        &["compile", "--fqbn", fqbn, "--output-dir", &build_str, &dir_str],
+        &[
+            "compile",
+            "--fqbn",
+            fqbn,
+            "--output-dir",
+            &build_str,
+            &dir_str,
+        ],
         cmd_str,
         start,
     )
@@ -805,32 +1023,18 @@ pub async fn upload_sketch(sketch_dir: &Path, fqbn: &str, port: &str) -> BuildRe
     let start = Instant::now();
     let fqbn = match validate_fqbn(fqbn) {
         Ok(f) => f,
-        Err(e) => {
-            return BuildResult {
-                success: false,
-                toolchain_found: true,
-                command: String::new(),
-                stdout: String::new(),
-                stderr: e,
-                duration_ms: 0,
-                memory: None,
-            };
-        }
+        Err(e) => return invalid_input_result(e),
     };
     let port = match validate_serial_port(port) {
         Ok(p) => p,
-        Err(e) => {
-            return BuildResult {
-                success: false,
-                toolchain_found: true,
-                command: String::new(),
-                stdout: String::new(),
-                stderr: e,
-                duration_ms: 0,
-                memory: None,
-            };
-        }
+        Err(e) => return invalid_input_result(e),
     };
+    if !sketch_dir.is_dir() {
+        return invalid_input_result(format!(
+            "Sketch directory '{}' does not exist or is not a directory.",
+            sketch_dir.display()
+        ));
+    }
     let dir_str = sketch_dir.display().to_string();
     let build_out = sketch_dir.join(".astro_build");
     let build_str = build_out.display().to_string();
@@ -866,32 +1070,18 @@ pub async fn upload_sketch_ota(sketch_dir: &Path, fqbn: &str, host_ip: &str) -> 
     let start = Instant::now();
     let fqbn = match validate_fqbn(fqbn) {
         Ok(f) => f,
-        Err(e) => {
-            return BuildResult {
-                success: false,
-                toolchain_found: true,
-                command: String::new(),
-                stdout: String::new(),
-                stderr: e,
-                duration_ms: 0,
-                memory: None,
-            };
-        }
+        Err(e) => return invalid_input_result(e),
     };
     let host_ip = match validate_ota_host(host_ip) {
         Ok(h) => h,
-        Err(e) => {
-            return BuildResult {
-                success: false,
-                toolchain_found: true,
-                command: String::new(),
-                stdout: String::new(),
-                stderr: e,
-                duration_ms: 0,
-                memory: None,
-            };
-        }
+        Err(e) => return invalid_input_result(e),
     };
+    if !sketch_dir.is_dir() {
+        return invalid_input_result(format!(
+            "Sketch directory '{}' does not exist or is not a directory.",
+            sketch_dir.display()
+        ));
+    }
     let dir_str = sketch_dir.display().to_string();
     let build_out = sketch_dir.join(".astro_build");
     let build_str = build_out.display().to_string();
@@ -979,17 +1169,20 @@ pub fn enrich_build_memory(res: &mut BuildResult, sketch_dir: &Path, fqbn: &str)
 }
 
 fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
-    let s = buf.get(off..off + 2)?;
+    let end = off.checked_add(2)?;
+    let s = buf.get(off..end)?;
     Some(u16::from_le_bytes([s[0], s[1]]))
 }
 
 fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
-    let s = buf.get(off..off + 4)?;
+    let end = off.checked_add(4)?;
+    let s = buf.get(off..end)?;
     Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn read_u64_le(buf: &[u8], off: usize) -> Option<u64> {
-    let s = buf.get(off..off + 8)?;
+    let end = off.checked_add(8)?;
+    let s = buf.get(off..end)?;
     Some(u64::from_le_bytes([
         s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
     ]))
@@ -1012,16 +1205,32 @@ pub fn inspect_elf_top_symbols(elf: &[u8], limit: usize) -> Vec<ElfSymbolInfo> {
     }
     let class = elf[4]; // 1 = ELF32, 2 = ELF64
     let (shoff, shentsize, shnum, shstrndx) = if class == 1 {
-        let Some(shoff) = read_u32_le(elf, 32).map(|v| v as usize) else { return Vec::new(); };
-        let Some(shentsize) = read_u16_le(elf, 46).map(|v| v as usize) else { return Vec::new(); };
-        let Some(shnum) = read_u16_le(elf, 48).map(|v| v as usize) else { return Vec::new(); };
-        let Some(shstrndx) = read_u16_le(elf, 50).map(|v| v as usize) else { return Vec::new(); };
+        let Some(shoff) = read_u32_le(elf, 32).map(|v| v as usize) else {
+            return Vec::new();
+        };
+        let Some(shentsize) = read_u16_le(elf, 46).map(|v| v as usize) else {
+            return Vec::new();
+        };
+        let Some(shnum) = read_u16_le(elf, 48).map(|v| v as usize) else {
+            return Vec::new();
+        };
+        let Some(shstrndx) = read_u16_le(elf, 50).map(|v| v as usize) else {
+            return Vec::new();
+        };
         (shoff, shentsize, shnum, shstrndx)
     } else if class == 2 && elf.len() >= 64 {
-        let Some(shoff) = read_u64_le(elf, 40).map(|v| v as usize) else { return Vec::new(); };
-        let Some(shentsize) = read_u16_le(elf, 58).map(|v| v as usize) else { return Vec::new(); };
-        let Some(shnum) = read_u16_le(elf, 60).map(|v| v as usize) else { return Vec::new(); };
-        let Some(shstrndx) = read_u16_le(elf, 62).map(|v| v as usize) else { return Vec::new(); };
+        let Some(shoff) = read_u64_le(elf, 40).map(|v| v as usize) else {
+            return Vec::new();
+        };
+        let Some(shentsize) = read_u16_le(elf, 58).map(|v| v as usize) else {
+            return Vec::new();
+        };
+        let Some(shnum) = read_u16_le(elf, 60).map(|v| v as usize) else {
+            return Vec::new();
+        };
+        let Some(shstrndx) = read_u16_le(elf, 62).map(|v| v as usize) else {
+            return Vec::new();
+        };
         (shoff, shentsize, shnum, shstrndx)
     } else {
         return Vec::new();
@@ -1050,21 +1259,59 @@ pub fn inspect_elf_top_symbols(elf: &[u8], limit: usize) -> Vec<ElfSymbolInfo> {
     for i in 0..shnum {
         let base = shoff + i * shentsize;
         if class == 1 {
-            let Some(name_off) = read_u32_le(elf, base).map(|v| v as usize) else { return Vec::new(); };
-            let Some(sh_type) = read_u32_le(elf, base + 4) else { return Vec::new(); };
-            let Some(offset) = read_u32_le(elf, base + 16).map(|v| v as usize) else { return Vec::new(); };
-            let Some(size) = read_u32_le(elf, base + 20).map(|v| v as usize) else { return Vec::new(); };
-            let Some(link) = read_u32_le(elf, base + 24).map(|v| v as usize) else { return Vec::new(); };
-            let Some(entsize) = read_u32_le(elf, base + 36).map(|v| v as usize) else { return Vec::new(); };
-            sections.push(SecHdr { name_off, sh_type, offset, size, link, entsize });
+            let Some(name_off) = read_u32_le(elf, base).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            let Some(sh_type) = read_u32_le(elf, base + 4) else {
+                return Vec::new();
+            };
+            let Some(offset) = read_u32_le(elf, base + 16).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            let Some(size) = read_u32_le(elf, base + 20).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            let Some(link) = read_u32_le(elf, base + 24).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            let Some(entsize) = read_u32_le(elf, base + 36).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            sections.push(SecHdr {
+                name_off,
+                sh_type,
+                offset,
+                size,
+                link,
+                entsize,
+            });
         } else {
-            let Some(name_off) = read_u32_le(elf, base).map(|v| v as usize) else { return Vec::new(); };
-            let Some(sh_type) = read_u32_le(elf, base + 4) else { return Vec::new(); };
-            let Some(offset) = read_u64_le(elf, base + 24).map(|v| v as usize) else { return Vec::new(); };
-            let Some(size) = read_u64_le(elf, base + 32).map(|v| v as usize) else { return Vec::new(); };
-            let Some(link) = read_u32_le(elf, base + 40).map(|v| v as usize) else { return Vec::new(); };
-            let Some(entsize) = read_u64_le(elf, base + 56).map(|v| v as usize) else { return Vec::new(); };
-            sections.push(SecHdr { name_off, sh_type, offset, size, link, entsize });
+            let Some(name_off) = read_u32_le(elf, base).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            let Some(sh_type) = read_u32_le(elf, base + 4) else {
+                return Vec::new();
+            };
+            let Some(offset) = read_u64_le(elf, base + 24).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            let Some(size) = read_u64_le(elf, base + 32).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            let Some(link) = read_u32_le(elf, base + 40).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            let Some(entsize) = read_u64_le(elf, base + 56).map(|v| v as usize) else {
+                return Vec::new();
+            };
+            sections.push(SecHdr {
+                name_off,
+                sh_type,
+                offset,
+                size,
+                link,
+                entsize,
+            });
         }
     }
 
@@ -1103,16 +1350,28 @@ pub fn inspect_elf_top_symbols(elf: &[u8], limit: usize) -> Vec<ElfSymbolInfo> {
         for i in 0..count {
             let off = i * entsize;
             let (st_name, st_size, st_info, st_shndx) = if class == 1 {
-                let Some(n) = read_u32_le(sym_slice, off).map(|v| v as usize) else { continue; };
-                let Some(sz) = read_u32_le(sym_slice, off + 8).map(|v| v as u64) else { continue; };
+                let Some(n) = read_u32_le(sym_slice, off).map(|v| v as usize) else {
+                    continue;
+                };
+                let Some(sz) = read_u32_le(sym_slice, off + 8).map(|v| v as u64) else {
+                    continue;
+                };
                 let info = *sym_slice.get(off + 12).unwrap_or(&0);
-                let Some(shndx) = read_u16_le(sym_slice, off + 14).map(|v| v as usize) else { continue; };
+                let Some(shndx) = read_u16_le(sym_slice, off + 14).map(|v| v as usize) else {
+                    continue;
+                };
                 (n, sz, info, shndx)
             } else {
-                let Some(n) = read_u32_le(sym_slice, off).map(|v| v as usize) else { continue; };
+                let Some(n) = read_u32_le(sym_slice, off).map(|v| v as usize) else {
+                    continue;
+                };
                 let info = *sym_slice.get(off + 4).unwrap_or(&0);
-                let Some(shndx) = read_u16_le(sym_slice, off + 6).map(|v| v as usize) else { continue; };
-                let Some(sz) = read_u64_le(sym_slice, off + 16) else { continue; };
+                let Some(shndx) = read_u16_le(sym_slice, off + 6).map(|v| v as usize) else {
+                    continue;
+                };
+                let Some(sz) = read_u64_le(sym_slice, off + 16) else {
+                    continue;
+                };
                 (n, sz, info, shndx)
             };
 
@@ -1128,7 +1387,13 @@ pub fn inspect_elf_top_symbols(elf: &[u8], limit: usize) -> Vec<ElfSymbolInfo> {
                 .get(st_shndx)
                 .cloned()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| if st_type == 2 { ".text".into() } else { ".data".into() });
+                .unwrap_or_else(|| {
+                    if st_type == 2 {
+                        ".text".into()
+                    } else {
+                        ".data".into()
+                    }
+                });
             symbols.push(ElfSymbolInfo {
                 name,
                 size_bytes: st_size,
@@ -1137,7 +1402,11 @@ pub fn inspect_elf_top_symbols(elf: &[u8], limit: usize) -> Vec<ElfSymbolInfo> {
         }
     }
 
-    symbols.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.name.cmp(&b.name)));
+    symbols.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     symbols.truncate(limit);
     symbols
 }
@@ -1149,7 +1418,10 @@ pub fn detect_missing_headers_from_source(source: &str) -> Vec<(String, String)>
         ("SimpleFOC.h", "Simple FOC"),
         ("ESP32Servo.h", "ESP32Servo"),
         ("AccelStepper.h", "AccelStepper"),
-        ("Adafruit_PWMServoDriver.h", "Adafruit PWM Servo Driver Library"),
+        (
+            "Adafruit_PWMServoDriver.h",
+            "Adafruit PWM Servo Driver Library",
+        ),
         ("Adafruit_MPU6050.h", "Adafruit MPU6050"),
         ("Adafruit_BNO08x.h", "Adafruit BNO08x"),
         ("Adafruit_BME280.h", "Adafruit BME280 Library"),
@@ -1193,4 +1465,63 @@ pub fn detect_missing_headers_from_source(source: &str) -> Vec<(String, String)>
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_capped_limits_and_flags_truncation() {
+        let data = [b'a'; 100];
+        let (out, truncated) = read_capped(&data[..], 10).await;
+        assert_eq!(out.len(), 10);
+        assert!(truncated);
+        let (out2, truncated2) = read_capped(&data[..], 1000).await;
+        assert_eq!(out2.len(), 100);
+        assert!(!truncated2);
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_times_out_and_kills_child() {
+        #[cfg(windows)]
+        let (program, args) = ("cmd", vec!["/C", "ping -n 6 127.0.0.1 > nul"]);
+        #[cfg(not(windows))]
+        let (program, args) = ("sh", vec!["-c", "sleep 5"]);
+        let start = Instant::now();
+        let result = run_command_bounded(program, &args, 1).await;
+        assert!(
+            matches!(result, Err(BoundedError::Timeout)),
+            "expected timeout result"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "timeout took too long: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_reports_missing_program() {
+        let result = run_command_bounded("astro-definitely-missing-binary-xyz", &[], 2).await;
+        match result {
+            Err(BoundedError::Spawn(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::NotFound)
+            }
+            _ => panic!("expected spawn NotFound error"),
+        }
+    }
+
+    #[test]
+    fn validators_reject_path_separators_and_bad_zip_sources() {
+        assert!(validate_library_name("foo/bar").is_err());
+        assert!(validate_library_name("foo\\bar").is_err());
+        assert!(validate_library_name("foo;bar").is_err());
+        assert!(validate_library_name("Simple FOC@2.3.1").is_ok());
+        assert!(validate_custom_library("zip", "C:\\libs\\lib.txt").is_err());
+        assert!(validate_custom_library("zip", "C:\\Users\\Jane Doe\\Sensor.zip").is_ok());
+        assert!(validate_custom_library("zip", "C:\\libs\\bad\nname.zip").is_err());
+        assert!(validate_custom_library("git", "https://example.com/a b.git").is_err());
+        assert!(validate_serial_port("/dev/../etc/passwd").is_err());
+    }
 }

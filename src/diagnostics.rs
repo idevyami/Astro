@@ -212,7 +212,9 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
         });
     }
 
-    if lower.contains("i2c") && (lower.contains("nack") || lower.contains("timeout") || lower.contains("bus error")) {
+    if lower.contains("i2c")
+        && (lower.contains("nack") || lower.contains("timeout") || lower.contains("bus error"))
+    {
         issues.push(CrashDiagnosis {
             kind: "i2c_error".into(),
             severity: "warning".into(),
@@ -229,7 +231,11 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
         });
     }
 
-    if lower.contains("hardfault") || lower.contains("busfault") || lower.contains("usagefault") || lower.contains("memmanage") {
+    if lower.contains("hardfault")
+        || lower.contains("busfault")
+        || lower.contains("usagefault")
+        || lower.contains("memmanage")
+    {
         issues.push(CrashDiagnosis {
             kind: "arm_hardfault".into(),
             severity: "critical".into(),
@@ -246,7 +252,10 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
         });
     }
 
-    if lower.contains("*** panic ***") || lower.contains("hard_assertion_failure") || lower.contains("assertion \"") {
+    if lower.contains("*** panic ***")
+        || lower.contains("hard_assertion_failure")
+        || lower.contains("assertion \"")
+    {
         issues.push(CrashDiagnosis {
             kind: "rp2040_panic".into(),
             severity: "critical".into(),
@@ -264,7 +273,8 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
 
     if lower.contains("can bus-off")
         || lower.contains("twai_alert_bus_off")
-        || (lower.contains("twai") && (lower.contains("esp_err_invalid_state") || lower.contains("ret=263")))
+        || (lower.contains("twai")
+            && (lower.contains("esp_err_invalid_state") || lower.contains("ret=263")))
         || (lower.contains("mcp2515") && (lower.contains("fail") || lower.contains("error")))
     {
         issues.push(CrashDiagnosis {
@@ -283,7 +293,11 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
         });
     }
 
-    if lower.contains("overcurrent") || lower.contains("overtemp") || lower.contains("foc align fail") || lower.contains("vesc fault") {
+    if lower.contains("overcurrent")
+        || lower.contains("overtemp")
+        || lower.contains("foc align fail")
+        || lower.contains("vesc fault")
+    {
         issues.push(CrashDiagnosis {
             kind: "motor_driver_fault".into(),
             severity: "critical".into(),
@@ -299,7 +313,9 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
         });
     }
 
-    if (lower.contains("ledcsetup") || lower.contains("ledcattachpin")) && lower.contains("not declared") {
+    if (lower.contains("ledcsetup") || lower.contains("ledcattachpin"))
+        && lower.contains("not declared")
+    {
         issues.push(CrashDiagnosis {
             kind: "esp32_core3_ledc".into(),
             severity: "critical".into(),
@@ -359,7 +375,9 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
         });
     }
 
-    if lower.contains("timed out waiting for packet header") || lower.contains("wrong boot mode detected") {
+    if lower.contains("timed out waiting for packet header")
+        || lower.contains("wrong boot mode detected")
+    {
         issues.push(CrashDiagnosis {
             kind: "esp32_boot_mode".into(),
             severity: "critical".into(),
@@ -392,7 +410,10 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
         });
     }
 
-    if lower.contains("unexpected idcode") || lower.contains("no st-link detected") || lower.contains("device descriptor request failed") {
+    if lower.contains("unexpected idcode")
+        || lower.contains("no st-link detected")
+        || lower.contains("device descriptor request failed")
+    {
         issues.push(CrashDiagnosis {
             kind: "stm32_clone_swd".into(),
             severity: "warning".into(),
@@ -408,7 +429,10 @@ pub fn analyze_serial_log_sync(log: &str) -> DiagnosticsReport {
         });
     }
 
-    if lower.contains("sketch too big") || lower.contains("text section exceeds available space") || lower.contains("region `flash' overflowed") {
+    if lower.contains("sketch too big")
+        || lower.contains("text section exceeds available space")
+        || lower.contains("region `flash' overflowed")
+    {
         issues.push(CrashDiagnosis {
             kind: "flash_partition_overflow".into(),
             severity: "critical".into(),
@@ -485,11 +509,30 @@ fn discover_arduino15_addr2line_bins() -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
     let mut roots = Vec::new();
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        roots.push(std::path::PathBuf::from(local).join("Arduino15").join("packages").join("esp32").join("tools"));
+        roots.push(
+            std::path::PathBuf::from(local)
+                .join("Arduino15")
+                .join("packages")
+                .join("esp32")
+                .join("tools"),
+        );
     }
     if let Ok(home) = std::env::var("HOME") {
-        roots.push(std::path::PathBuf::from(&home).join(".arduino15").join("packages").join("esp32").join("tools"));
-        roots.push(std::path::PathBuf::from(home).join("Library").join("Arduino15").join("packages").join("esp32").join("tools"));
+        roots.push(
+            std::path::PathBuf::from(&home)
+                .join(".arduino15")
+                .join("packages")
+                .join("esp32")
+                .join("tools"),
+        );
+        roots.push(
+            std::path::PathBuf::from(home)
+                .join("Library")
+                .join("Arduino15")
+                .join("packages")
+                .join("esp32")
+                .join("tools"),
+        );
     }
     let exe_names = [
         "xtensa-esp32-elf-addr2line.exe",
@@ -500,9 +543,13 @@ fn discover_arduino15_addr2line_bins() -> Vec<std::path::PathBuf> {
         "riscv32-esp-elf-addr2line",
     ];
     for root in roots {
-        let Ok(tools_dir) = std::fs::read_dir(&root) else { continue };
+        let Ok(tools_dir) = std::fs::read_dir(&root) else {
+            continue;
+        };
         for tool_entry in tools_dir.flatten() {
-            let Ok(ver_dir) = std::fs::read_dir(tool_entry.path()) else { continue };
+            let Ok(ver_dir) = std::fs::read_dir(tool_entry.path()) else {
+                continue;
+            };
             for ver_entry in ver_dir.flatten() {
                 let bin_dir = ver_entry.path().join("bin");
                 if !bin_dir.is_dir() {
@@ -538,7 +585,9 @@ async fn decode_with_addr2line(elf: &Path, addrs: &[String]) -> Vec<DecodedFrame
         for a in addrs {
             cmd.arg(a);
         }
-        if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await {
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await
+        {
             if out.status.success() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let mut frames = Vec::new();
@@ -578,7 +627,13 @@ mod tests {
                    E (14550) wifi: pvPortMalloc failed: ESP_ERR_NO_MEM";
         let report = analyze_serial_log_sync(log);
         let kinds: Vec<&str> = report.issues.iter().map(|i| i.kind.as_str()).collect();
-        assert!(kinds.contains(&"i2c_bus_hang"), "Expected i2c_bus_hang in {kinds:?}");
-        assert!(kinds.contains(&"heap_exhaustion"), "Expected heap_exhaustion in {kinds:?}");
+        assert!(
+            kinds.contains(&"i2c_bus_hang"),
+            "Expected i2c_bus_hang in {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&"heap_exhaustion"),
+            "Expected heap_exhaustion in {kinds:?}"
+        );
     }
 }

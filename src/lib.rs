@@ -4,6 +4,7 @@ pub mod ingest;
 pub mod mcp;
 pub mod protocol;
 pub mod ring_buffer;
+pub mod security;
 pub mod server;
 pub mod simulator;
 pub mod toolchain;

@@ -9,7 +9,10 @@ use astro::simulator::VirtualFirmwareSim;
 fn cobs_roundtrip_with_zeros() {
     let raw = vec![0x00, 0x11, 0x00, 0x00, 0x22, 0x33, 0x00];
     let encoded = cobs_encode(&raw);
-    assert!(!encoded.contains(&0x00), "COBS output must never contain 0x00");
+    assert!(
+        !encoded.contains(&0x00),
+        "COBS output must never contain 0x00"
+    );
     let decoded = cobs_decode(&encoded).expect("COBS decode failed");
     assert_eq!(raw, decoded);
 }
@@ -32,7 +35,10 @@ fn telemetry_packet_roundtrip_and_crc_validation() {
     assert!(decoded.quaternion.is_some());
 
     wire[5] ^= 0xFF;
-    assert!(decode_cobs_packet(&wire).is_err(), "corrupted packet must fail CRC16");
+    assert!(
+        decode_cobs_packet(&wire).is_err(),
+        "corrupted packet must fail CRC16"
+    );
 }
 
 #[test]
@@ -107,7 +113,10 @@ fn workspace_blocks_path_traversal_and_seeds_sketches() {
 
     assert!(ws.resolve_safe("../secret.txt").is_err());
     assert!(ws.resolve_safe("a/../../b").is_err());
-    assert!(ws.list_files().iter().any(|f| f.path.ends_with("bldc_pid_controller.ino")));
+    assert!(ws
+        .list_files()
+        .iter()
+        .any(|f| f.path.ends_with("bldc_pid_controller.ino")));
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -179,7 +188,9 @@ fn crash_doctor_heap_parser_ignores_digits_in_key_name() {
     let heap = astro::diagnostics::parse_heap_health(log);
     assert_eq!(heap.free_heap, Some(10000));
     assert_eq!(heap.max_alloc_heap, Some(4000));
-    let frag = heap.fragmentation_pct.expect("fragmentation should compute");
+    let frag = heap
+        .fragmentation_pct
+        .expect("fragmentation should compute");
     assert!((frag - 60.0).abs() < 0.1);
 }
 
@@ -228,6 +239,7 @@ async fn server_rejects_invalid_sketch_paths_and_missing_upload_port() {
         channel_names: vec!["Set".into(), "Meas".into()],
         sim_params,
         build_lock: build_lock.clone(),
+        approvals: Arc::new(astro::security::ApprovalManager::new()),
     };
 
     let app = astro::server::build_router(state);
@@ -360,7 +372,10 @@ fn ai_log_truncation_and_malformed_json_handling() {
     assert!(clipped_build.ends_with("TAIL_FATAL_ERROR"));
     assert!(clipped_build.contains("truncated"));
 
-    let long_serial = format!("OLD_BOOT_LINE\n{}\nGuru Meditation Error: Core 1", "y".repeat(4000));
+    let long_serial = format!(
+        "OLD_BOOT_LINE\n{}\nGuru Meditation Error: Core 1",
+        "y".repeat(4000)
+    );
     let clipped_serial = astro::ai::truncate_tail(&long_serial, 250);
     assert!(clipped_serial.chars().count() <= 250);
     assert!(clipped_serial.ends_with("Guru Meditation Error: Core 1"));
@@ -369,11 +384,21 @@ fn ai_log_truncation_and_malformed_json_handling() {
     assert!(astro::ai::parse_provider_response("gemini", "").is_err());
     assert!(astro::ai::parse_provider_response("gemini", "{not-json").is_err());
     assert!(astro::ai::parse_provider_response("gemini", r#"{"candidates":[]}"#).is_err());
-    assert!(astro::ai::parse_provider_response("anthropic", r#"{"content":[{"text":"   "}]}"#).is_err());
-    assert!(astro::ai::parse_provider_response("openai_compat", r#"{"choices":[{"message":{"content":""}}]}"#).is_err());
+    assert!(
+        astro::ai::parse_provider_response("anthropic", r#"{"content":[{"text":"   "}]}"#).is_err()
+    );
+    assert!(astro::ai::parse_provider_response(
+        "openai_compat",
+        r#"{"choices":[{"message":{"content":""}}]}"#
+    )
+    .is_err());
 
     assert_eq!(
-        astro::ai::parse_provider_response("gemini", r#"{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}"#).unwrap(),
+        astro::ai::parse_provider_response(
+            "gemini",
+            r#"{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}"#
+        )
+        .unwrap(),
         "OK"
     );
     assert_eq!(
@@ -381,7 +406,11 @@ fn ai_log_truncation_and_malformed_json_handling() {
         "Hi"
     );
     assert_eq!(
-        astro::ai::parse_provider_response("openai_compat", r#"{"choices":[{"message":{"content":"Done"}}]}"#).unwrap(),
+        astro::ai::parse_provider_response(
+            "openai_compat",
+            r#"{"choices":[{"message":{"content":"Done"}}]}"#
+        )
+        .unwrap(),
         "Done"
     );
 }
@@ -417,13 +446,27 @@ fn workspace_blocks_edge_case_paths_and_invalid_file_ops() {
         );
     }
 
-    assert!(ws.read_file("bldc_pid_controller").is_err(), "reading a directory should fail");
-    assert!(ws.write_file("bldc_pid_controller", "oops").is_err(), "overwriting a directory should fail");
-    assert!(ws.delete_file("does_not_exist.ino").is_err(), "deleting missing file should fail");
+    assert!(
+        ws.read_file("bldc_pid_controller").is_err(),
+        "reading a directory should fail"
+    );
+    assert!(
+        ws.write_file("bldc_pid_controller", "oops").is_err(),
+        "overwriting a directory should fail"
+    );
+    assert!(
+        ws.delete_file("does_not_exist.ino").is_err(),
+        "deleting missing file should fail"
+    );
 
-    ws.write_file("nested/test_sketch.ino", "void setup() {}").expect("valid write should succeed");
-    assert_eq!(ws.read_file("nested/test_sketch.ino").unwrap(), "void setup() {}");
-    ws.delete_file("nested/test_sketch.ino").expect("valid delete should succeed");
+    ws.write_file("nested/test_sketch.ino", "void setup() {}")
+        .expect("valid write should succeed");
+    assert_eq!(
+        ws.read_file("nested/test_sketch.ino").unwrap(),
+        "void setup() {}"
+    );
+    ws.delete_file("nested/test_sketch.ino")
+        .expect("valid delete should succeed");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -455,11 +498,18 @@ fn ring_buffer_guards_zero_capacity_escapes_csv_headers_and_sanitizes_nan() {
             quaternion: Some([f32::NAN, 0.0, 0.0, 0.0]),
         });
     }
-    assert_eq!(store.ring_len(), 1, "zero capacity must clamp to 1 instead of growing unbounded");
+    assert_eq!(
+        store.ring_len(),
+        1,
+        "zero capacity must clamp to 1 instead of growing unbounded"
+    );
 
     let csv = store.export_csv(&["Motor, \"A\"".into(), "Curr".into()]);
     let lines: Vec<&str> = csv.lines().collect();
-    assert_eq!(lines[0], "timestamp_us,\"Motor, \"\"A\"\"\",Curr,qw,qx,qy,qz");
+    assert_eq!(
+        lines[0],
+        "timestamp_us,\"Motor, \"\"A\"\"\",Curr,qw,qx,qy,qz"
+    );
     assert!(!lines[1].contains("NaN"));
     assert!(lines[1].contains("0.000000,12.500000,1.000000"));
 }
@@ -470,7 +520,9 @@ fn diagnostics_parses_single_line_heap_in_any_order_and_validates_hex_addrs() {
     let heap = astro::diagnostics::parse_heap_health(log);
     assert_eq!(heap.free_heap, Some(100000));
     assert_eq!(heap.max_alloc_heap, Some(40000));
-    let frag = heap.fragmentation_pct.expect("fragmentation should compute");
+    let frag = heap
+        .fragmentation_pct
+        .expect("fragmentation should compute");
     assert!((frag - 60.0).abs() < 0.1);
 
     let addrs = astro::diagnostics::extract_backtrace_addrs(log);
@@ -563,9 +615,14 @@ fn ingest_process_serial_chunk_batches_cobs_csv_and_crc_errors() {
 
     let mut cobs_acc = Vec::new();
     let mut line_acc = Vec::new();
-    let outcome = astro::ingest::process_serial_chunk(&chunk, 555_000, &mut cobs_acc, &mut line_acc);
+    let outcome =
+        astro::ingest::process_serial_chunk(&chunk, 555_000, &mut cobs_acc, &mut line_acc);
 
-    assert_eq!(outcome.frames.len(), 3, "expected 2 COBS + 1 CSV frames in one batch");
+    assert_eq!(
+        outcome.frames.len(),
+        3,
+        "expected 2 COBS + 1 CSV frames in one batch"
+    );
     assert_eq!(outcome.crc_errors, 1, "expected 1 CRC error counted");
     assert!(outcome.console_lines.iter().any(|l| l == "hello boot"));
     assert_eq!(outcome.frames[0].timestamp_us, 100);
@@ -583,7 +640,10 @@ fn toolchain_input_validators_reject_invalid_values() {
     assert!(validate_library_name("   ").is_err());
     assert!(validate_library_name("--evil-flag").is_err());
     assert!(validate_library_name("bad\nname").is_err());
-    assert_eq!(validate_library_name("  Simple FOC ").unwrap(), "Simple FOC");
+    assert_eq!(
+        validate_library_name("  Simple FOC ").unwrap(),
+        "Simple FOC"
+    );
 
     let local_git = format!("{}127.0.0.1/user/lib.git", "https://");
     let bad_file_url = format!("{}/etc/passwd", "file://");
@@ -601,6 +661,12 @@ fn toolchain_input_validators_reject_invalid_values() {
         validate_custom_library("zip", "C:\\libs\\my_lib.zip").unwrap(),
         ("zip", "C:\\libs\\my_lib.zip")
     );
+    assert_eq!(
+        validate_custom_library("zip", "C:\\Users\\Jane Doe\\Downloads\\Sensor.zip").unwrap(),
+        ("zip", "C:\\Users\\Jane Doe\\Downloads\\Sensor.zip")
+    );
+    assert!(validate_custom_library("zip", "C:\\libs\\bad\nname.zip").is_err());
+    assert!(validate_custom_library("git", "https://example.com/a b.git").is_err());
 
     assert!(validate_core_id("").is_err());
     assert!(validate_core_id("esp32").is_err());
@@ -608,7 +674,10 @@ fn toolchain_input_validators_reject_invalid_values() {
     assert!(validate_core_id("--config").is_err());
     assert!(validate_core_id("esp32:esp32;rm -rf").is_err());
     assert_eq!(validate_core_id("esp32:esp32").unwrap(), "esp32:esp32");
-    assert_eq!(validate_core_id("arduino:avr@1.8.6").unwrap(), "arduino:avr@1.8.6");
+    assert_eq!(
+        validate_core_id("arduino:avr@1.8.6").unwrap(),
+        "arduino:avr@1.8.6"
+    );
 
     assert!(validate_ota_host("").is_err());
     assert!(validate_ota_host("192.168.1.1; whoami").is_err());
@@ -616,7 +685,10 @@ fn toolchain_input_validators_reject_invalid_values() {
     assert!(validate_ota_host("bad..host").is_err());
     assert!(validate_ota_host(&bad_http_host).is_err());
     assert_eq!(validate_ota_host("192.168.1.42").unwrap(), "192.168.1.42");
-    assert_eq!(validate_ota_host("esp32-robot.local").unwrap(), "esp32-robot.local");
+    assert_eq!(
+        validate_ota_host("esp32-robot.local").unwrap(),
+        "esp32-robot.local"
+    );
     assert_eq!(validate_ota_host("fe80::1").unwrap(), "fe80::1");
 }
 
@@ -648,6 +720,7 @@ async fn server_validates_install_and_ota_inputs_and_enforces_build_lock() {
         channel_names: vec!["Set".into()],
         sim_params,
         build_lock: build_lock.clone(),
+        approvals: Arc::new(astro::security::ApprovalManager::new()),
     };
 
     let app = astro::server::build_router(state);
@@ -741,7 +814,11 @@ fn ai_sanitize_chat_input_enforces_message_and_history_caps() {
     let huge_msg = "a".repeat(MAX_AI_MESSAGE_CHARS + 5_000);
     let history: Vec<ChatTurn> = (0..(MAX_AI_HISTORY_TURNS + 15))
         .map(|i| ChatTurn {
-            role: if i % 2 == 0 { "user".into() } else { "assistant".into() },
+            role: if i % 2 == 0 {
+                "user".into()
+            } else {
+                "assistant".into()
+            },
             content: format!("turn-{}-{}", i, "x".repeat(3000)),
         })
         .collect();
@@ -762,8 +839,8 @@ fn ai_sanitize_chat_input_enforces_message_and_history_caps() {
 fn usb_doctor_diagnose_ports_handles_vid_pid_sorting_and_edge_cases() {
     use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
 
-    let make_usb = |port: &str, vid: u16, pid: u16, mfr: Option<&str>, prod: Option<&str>| {
-        SerialPortInfo {
+    let make_usb =
+        |port: &str, vid: u16, pid: u16, mfr: Option<&str>, prod: Option<&str>| SerialPortInfo {
             port_name: port.to_string(),
             port_type: SerialPortType::UsbPort(UsbPortInfo {
                 vid,
@@ -772,8 +849,7 @@ fn usb_doctor_diagnose_ports_handles_vid_pid_sorting_and_edge_cases() {
                 manufacturer: mfr.map(|s| s.to_string()),
                 product: prod.map(|s| s.to_string()),
             }),
-        }
-    };
+        };
 
     // 1. Empty -> no_ports
     let empty = astro::usb_doctor::diagnose_ports(vec![]);
@@ -819,7 +895,10 @@ fn toolchain_fqbn_port_and_search_validators() {
     use astro::toolchain::{validate_fqbn, validate_search_query, validate_serial_port};
 
     // FQBN validation
-    assert_eq!(validate_fqbn("esp32:esp32:esp32").unwrap(), "esp32:esp32:esp32");
+    assert_eq!(
+        validate_fqbn("esp32:esp32:esp32").unwrap(),
+        "esp32:esp32:esp32"
+    );
     assert_eq!(
         validate_fqbn("  esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=8M ").unwrap(),
         "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=8M"
@@ -837,15 +916,29 @@ fn toolchain_fqbn_port_and_search_validators() {
         "esp32:esp32:esp32\n",
         "esp32:esp32:esp32 extra",
     ] {
-        assert!(validate_fqbn(bad).is_err(), "Expected FQBN {:?} to be rejected", bad);
+        assert!(
+            validate_fqbn(bad).is_err(),
+            "Expected FQBN {:?} to be rejected",
+            bad
+        );
     }
 
     // Serial port validation
     assert_eq!(validate_serial_port("COM3").unwrap(), "COM3");
-    assert_eq!(validate_serial_port("\\\\.\\COM12").unwrap(), "\\\\.\\COM12");
-    assert_eq!(validate_serial_port("/dev/ttyUSB0").unwrap(), "/dev/ttyUSB0");
+    assert_eq!(
+        validate_serial_port("\\\\.\\COM12").unwrap(),
+        "\\\\.\\COM12"
+    );
+    assert_eq!(
+        validate_serial_port("/dev/ttyUSB0").unwrap(),
+        "/dev/ttyUSB0"
+    );
     for bad in ["", "   ", "-p", "--port", "COM3\n", "COM3 extra", "COM3\0"] {
-        assert!(validate_serial_port(bad).is_err(), "Expected port {:?} to be rejected", bad);
+        assert!(
+            validate_serial_port(bad).is_err(),
+            "Expected port {:?} to be rejected",
+            bad
+        );
     }
 
     // Search query validation
@@ -858,7 +951,9 @@ fn toolchain_fqbn_port_and_search_validators() {
 
 #[tokio::test]
 async fn ai_base_url_validation_and_error_truncation() {
-    use astro::ai::{run_ai_chat, truncate_error_text, validate_base_url, AiChatRequest, MAX_AI_ERROR_CHARS};
+    use astro::ai::{
+        run_ai_chat, truncate_error_text, validate_base_url, AiChatRequest, MAX_AI_ERROR_CHARS,
+    };
 
     let valid_https = format!("{}127.0.0.1/v1/", "https://");
     let valid_https_trimmed = format!("{}127.0.0.1/v1", "https://");
@@ -886,7 +981,11 @@ async fn ai_base_url_validation_and_error_truncation() {
         bad_ctrl.as_str(),
         bad_space.as_str(),
     ] {
-        assert!(validate_base_url(bad).is_err(), "Expected base_url {:?} to be rejected", bad);
+        assert!(
+            validate_base_url(bad).is_err(),
+            "Expected base_url {:?} to be rejected",
+            bad
+        );
     }
 
     // Truncation preserves short errors and caps long UTF-8 errors safely
@@ -921,7 +1020,10 @@ async fn ai_base_url_validation_and_error_truncation() {
     })
     .await;
     assert!(!resp.ok);
-    assert!(resp.error.unwrap_or_default().contains("http:// or https://"));
+    assert!(resp
+        .error
+        .unwrap_or_default()
+        .contains("http:// or https://"));
 }
 
 #[tokio::test]
@@ -982,6 +1084,7 @@ async fn server_enforces_fqbn_port_udp_and_4mib_body_limit() {
         channel_names: vec!["Set".into()],
         sim_params,
         build_lock: Arc::new(Mutex::new(())),
+        approvals: Arc::new(astro::security::ApprovalManager::new()),
     };
 
     let app = astro::server::build_router(state);
@@ -1103,6 +1206,7 @@ async fn ws_console_survives_lagged_burst_without_disconnecting() {
         channel_names: vec!["Set".into()],
         sim_params,
         build_lock: Arc::new(Mutex::new(())),
+        approvals: Arc::new(astro::security::ApprovalManager::new()),
     };
 
     let app = astro::server::build_router(state);
@@ -1127,7 +1231,11 @@ async fn ws_console_survives_lagged_burst_without_disconnecting() {
         header_buf.push(byte[0]);
     }
     let header_str = String::from_utf8_lossy(&header_buf);
-    assert!(header_str.starts_with("HTTP/1.1 101"), "Expected 101 upgrade, got {}", header_str);
+    assert!(
+        header_str.starts_with("HTTP/1.1 101"),
+        "Expected 101 upgrade, got {}",
+        header_str
+    );
 
     // Give server a moment to subscribe to console_tx, then burst > capacity(4) messages
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1171,9 +1279,14 @@ async fn ws_console_survives_lagged_burst_without_disconnecting() {
     })
     .await;
 
-    assert!(read_result.is_ok(), "Timed out waiting for post-lag console frame");
     assert!(
-        received.iter().any(|m| m.contains("skipped") && m.contains("lines")),
+        read_result.is_ok(),
+        "Timed out waiting for post-lag console frame"
+    );
+    assert!(
+        received
+            .iter()
+            .any(|m| m.contains("skipped") && m.contains("lines")),
         "Expected lagged skip notice, got {:?}",
         received
     );
@@ -1241,15 +1354,31 @@ fn ai_multi_skill_stacking_and_expanded_boards() {
     use astro::toolchain::supported_boards;
 
     let boards = supported_boards();
-    assert!(boards.len() >= 8, "Expected >= 8 supported boards, got {}", boards.len());
-    for expected in ["esp32", "esp32s3", "uno", "nano", "mega", "teensy41", "pico", "stm32"] {
-        assert!(boards.iter().any(|b| b.id == expected), "Missing board {}", expected);
+    assert!(
+        boards.len() >= 8,
+        "Expected >= 8 supported boards, got {}",
+        boards.len()
+    );
+    for expected in [
+        "esp32", "esp32s3", "uno", "nano", "mega", "teensy41", "pico", "stm32",
+    ] {
+        assert!(
+            boards.iter().any(|b| b.id == expected),
+            "Missing board {}",
+            expected
+        );
     }
 
     let skills = built_in_skills();
-    assert!(skills.len() >= 11, "Expected >= 11 built-in AI skills, got {}", skills.len());
     assert!(
-        skills.iter().any(|s| s.id == "field_reliability" && s.system_prompt.contains("NVS")),
+        skills.len() >= 11,
+        "Expected >= 11 built-in AI skills, got {}",
+        skills.len()
+    );
+    assert!(
+        skills
+            .iter()
+            .any(|s| s.id == "field_reliability" && s.system_prompt.contains("NVS")),
         "Expected field_reliability skill with NVS/RTC guidance"
     );
 
@@ -1286,12 +1415,19 @@ fn ai_multi_skill_stacking_and_expanded_boards() {
     };
 
     let prompt = assemble_system_prompt(&req);
-    assert!(prompt.contains("4 STACKED"), "Expected 3 built-in + 1 custom = 4 stacked skills");
+    assert!(
+        prompt.contains("4 STACKED"),
+        "Expected 3 built-in + 1 custom = 4 stacked skills"
+    );
     assert!(prompt.contains("[Firmware Architect]"));
     assert!(prompt.contains("[PID & Control Engineer]"));
     assert!(prompt.contains("[Sensor Fusion & EKF]"));
     assert!(prompt.contains("[Custom: MAVLink Specialist]"));
-    assert_eq!(prompt.matches("[PID & Control Engineer]").count(), 1, "Duplicate skill IDs must be deduplicated");
+    assert_eq!(
+        prompt.matches("[PID & Control Engineer]").count(),
+        1,
+        "Duplicate skill IDs must be deduplicated"
+    );
 }
 
 #[test]
@@ -1312,27 +1448,38 @@ fn crash_doctor_detects_arm_hardfault_rp2040_panic_can_and_motor_faults() {
 
     let foc_log = "[DRV] Motor overcurrent trip & FOC align fail\n";
     let foc_rep = analyze_serial_log_sync(foc_log);
-    assert!(foc_rep.issues.iter().any(|i| i.kind == "motor_driver_fault"));
+    assert!(foc_rep
+        .issues
+        .iter()
+        .any(|i| i.kind == "motor_driver_fault"));
 
     let ledc_log = "error: 'ledcSetup' was not declared in this scope\n";
     let ledc_rep = analyze_serial_log_sync(ledc_log);
     assert!(ledc_rep.issues.iter().any(|i| i.kind == "esp32_core3_ledc"));
 
-    let boot_log = "A fatal error occurred: Failed to connect to ESP32: Timed out waiting for packet header\n";
+    let boot_log =
+        "A fatal error occurred: Failed to connect to ESP32: Timed out waiting for packet header\n";
     let boot_rep = analyze_serial_log_sync(boot_log);
     assert!(boot_rep.issues.iter().any(|i| i.kind == "esp32_boot_mode"));
 
     let avr_log = "avrdude: stk500_getsync() attempt 10 of 10: not in sync: resp=0x00\n";
     let avr_rep = analyze_serial_log_sync(avr_log);
-    assert!(avr_rep.issues.iter().any(|i| i.kind == "avr_old_bootloader"));
+    assert!(avr_rep
+        .issues
+        .iter()
+        .any(|i| i.kind == "avr_old_bootloader"));
 
     let stm_log = "Error: Unexpected IDCODE 0x2ba01477 on Blue Pill\n";
     let stm_rep = analyze_serial_log_sync(stm_log);
     assert!(stm_rep.issues.iter().any(|i| i.kind == "stm32_clone_swd"));
 
-    let flash_log = "Sketch too big; see https://support.arduino.cc/hc/en-us/articles/360013825179\n";
+    let flash_log =
+        "Sketch too big; see https://support.arduino.cc/hc/en-us/articles/360013825179\n";
     let flash_rep = analyze_serial_log_sync(flash_log);
-    assert!(flash_rep.issues.iter().any(|i| i.kind == "flash_partition_overflow"));
+    assert!(flash_rep
+        .issues
+        .iter()
+        .any(|i| i.kind == "flash_partition_overflow"));
 }
 
 #[test]
@@ -1380,14 +1527,14 @@ fn elf32_symbol_bloat_analyzer_and_include_detector() {
 
     // Two Elf32_Sym entries (16 bytes each) + null symbol 0
     let mut symtab: Vec<u8> = vec![0u8; 16]; // sym 0 = null
-    // sym 1: run_foc_loop (name_off=1, size=2048, info=STT_FUNC(2), shndx=1(.text))
+                                             // sym 1: run_foc_loop (name_off=1, size=2048, info=STT_FUNC(2), shndx=1(.text))
     symtab.extend_from_slice(&1u32.to_le_bytes()); // st_name
     symtab.extend_from_slice(&0x1000u32.to_le_bytes()); // st_value
     symtab.extend_from_slice(&2048u32.to_le_bytes()); // st_size
     symtab.push(0x12); // STB_GLOBAL | STT_FUNC
     symtab.push(0); // st_other
     symtab.extend_from_slice(&1u16.to_le_bytes()); // st_shndx (.text)
-    // sym 2: parse_imu (name_off=14, size=512, info=STT_FUNC(2), shndx=1(.text))
+                                                   // sym 2: parse_imu (name_off=14, size=512, info=STT_FUNC(2), shndx=1(.text))
     symtab.extend_from_slice(&14u32.to_le_bytes());
     symtab.extend_from_slice(&0x1800u32.to_le_bytes());
     symtab.extend_from_slice(&512u32.to_le_bytes());
@@ -1411,10 +1558,16 @@ fn elf32_symbol_bloat_analyzer_and_include_detector() {
     let shoff = elf.len() as u32;
     elf[32..36].copy_from_slice(&shoff.to_le_bytes());
     elf[46..48].copy_from_slice(&40u16.to_le_bytes()); // e_shentsize
-    elf[48..50].copy_from_slice(&5u16.to_le_bytes());  // e_shnum
-    elf[50..52].copy_from_slice(&4u16.to_le_bytes());  // e_shstrndx
+    elf[48..50].copy_from_slice(&5u16.to_le_bytes()); // e_shnum
+    elf[50..52].copy_from_slice(&4u16.to_le_bytes()); // e_shstrndx
 
-    let push_shdr = |buf: &mut Vec<u8>, name: u32, sh_type: u32, off: u32, size: u32, link: u32, entsize: u32| {
+    let push_shdr = |buf: &mut Vec<u8>,
+                     name: u32,
+                     sh_type: u32,
+                     off: u32,
+                     size: u32,
+                     link: u32,
+                     entsize: u32| {
         buf.extend_from_slice(&name.to_le_bytes());
         buf.extend_from_slice(&sh_type.to_le_bytes());
         buf.extend_from_slice(&0u32.to_le_bytes()); // flags
@@ -1519,5 +1672,732 @@ async fn mcp_new_tools_lint_libraries_and_pid_autotune_calc() {
     let i2c_txt = i2c_resp["result"]["content"][0]["text"].as_str().unwrap();
     assert!(i2c_txt.contains("\"valid\": true") && i2c_txt.contains("recommended_ohm"));
 
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn workspace_atomic_write_rejects_symlinks_hidden_paths_and_oversized_content() {
+    let tmp = std::env::temp_dir().join(format!("astro_test_ws_atomic_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ws = astro::workspace::WorkspaceManager::new(tmp.clone());
+
+    ws.write_file("a/b.ino", "v1").unwrap();
+    assert_eq!(ws.read_file("a/b.ino").unwrap(), "v1");
+    ws.write_file("a/b.ino", "v2").unwrap();
+    assert_eq!(ws.read_file("a/b.ino").unwrap(), "v2");
+
+    let entries: Vec<String> = std::fs::read_dir(tmp.join("a"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        entries.iter().all(|n| !n.contains(".astro-tmp-")),
+        "temporary files leaked: {:?}",
+        entries
+    );
+
+    assert!(ws.resolve_safe(".git/config").is_err());
+    assert!(ws.resolve_safe("a/.hidden.ino").is_err());
+
+    ws.write_file("parentfile", "keep").unwrap();
+    assert!(ws.write_file("parentfile/child.ino", "x").is_err());
+    assert_eq!(ws.read_file("parentfile").unwrap(), "keep");
+
+    let big = "x".repeat(astro::workspace::MAX_WORKSPACE_FILE_BYTES + 1);
+    assert!(ws.write_file("big.ino", &big).is_err());
+    assert!(!tmp.join("big.ino").exists());
+
+    std::fs::write(
+        tmp.join("big_disk.ino"),
+        "y".repeat(astro::workspace::MAX_WORKSPACE_FILE_BYTES + 1),
+    )
+    .unwrap();
+    assert!(ws.read_file("big_disk.ino").is_err());
+
+    #[cfg(unix)]
+    {
+        let outside =
+            std::env::temp_dir().join(format!("astro_test_outside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, tmp.join("escape")).unwrap();
+        assert!(ws.resolve_safe("escape/secret.txt").is_err());
+        assert!(ws.read_file("escape/secret.txt").is_err());
+        assert!(ws.write_file("escape/new.ino", "x").is_err());
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn serial_chunk_mixed_console_ansi_and_cobs_frames_do_not_corrupt_each_other() {
+    let f1 = TelemetryFrame {
+        timestamp_us: 111,
+        channels: vec![1.0, 2.0],
+        quaternion: None,
+    };
+    let f2 = TelemetryFrame {
+        timestamp_us: 222,
+        channels: vec![3.0, 4.0],
+        quaternion: None,
+    };
+    let mut chunk = Vec::new();
+    chunk.extend_from_slice(b"boot line\n");
+    chunk.extend_from_slice(b"\x1b[32mI (10) ASTRO: ready\x1b[0m\n");
+    chunk.extend_from_slice(&encode_cobs_packet(&f1));
+    chunk.extend_from_slice(b"12.5, 13.5\n");
+    chunk.extend_from_slice(&encode_cobs_packet(&f2));
+
+    let mut cobs_acc = Vec::new();
+    let mut line_acc = Vec::new();
+    let outcome = astro::ingest::process_serial_chunk(&chunk, 999, &mut cobs_acc, &mut line_acc);
+    assert_eq!(
+        outcome.frames.len(),
+        3,
+        "expected 2 COBS + 1 CSV frame, got {:?}",
+        outcome.frames
+    );
+    assert_eq!(outcome.frames[0].timestamp_us, 111);
+    assert_eq!(outcome.frames[1].timestamp_us, 999);
+    assert_eq!(outcome.frames[2].timestamp_us, 222);
+    assert_eq!(outcome.crc_errors, 0);
+    assert!(outcome.console_lines.iter().any(|l| l == "boot line"));
+    assert!(outcome
+        .console_lines
+        .iter()
+        .any(|l| l.contains("ASTRO: ready")));
+
+    // Partial COBS frame split across two serial reads must still decode once complete.
+    let wire = encode_cobs_packet(&f1);
+    let split = wire.len() / 2;
+    let mut cobs_acc = Vec::new();
+    let mut line_acc = Vec::new();
+    let first =
+        astro::ingest::process_serial_chunk(&wire[..split], 1, &mut cobs_acc, &mut line_acc);
+    assert!(first.frames.is_empty());
+    let second =
+        astro::ingest::process_serial_chunk(&wire[split..], 2, &mut cobs_acc, &mut line_acc);
+    assert_eq!(second.frames.len(), 1);
+    assert_eq!(second.frames[0].timestamp_us, 111);
+}
+
+#[tokio::test]
+async fn mcp_requires_opt_in_for_write_and_upload_and_validates_arguments() {
+    use astro::mcp::{handle_mcp_request, handle_mcp_request_with_policy, McpPolicy};
+
+    let tmp = std::env::temp_dir().join(format!("astro_test_mcp_policy_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ws = astro::workspace::WorkspaceManager::new(tmp.clone());
+    ws.write_file("mcp_test/mcp_test.ino", "void setup(){}")
+        .unwrap();
+
+    let write_req = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "write_sketch", "arguments": { "path": "mcp_test/mcp_test.ino", "content": "void loop(){}" } }
+    });
+    let denied = handle_mcp_request(&ws, &write_req).await.unwrap();
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(denied["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("--mcp-allow-write"));
+    assert_eq!(
+        ws.read_file("mcp_test/mcp_test.ino").unwrap(),
+        "void setup(){}"
+    );
+
+    let allowed = handle_mcp_request_with_policy(
+        &ws,
+        &write_req,
+        McpPolicy {
+            allow_write: true,
+            allow_upload: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(allowed["result"]["isError"], true);
+    assert_eq!(
+        ws.read_file("mcp_test/mcp_test.ino").unwrap(),
+        "void loop(){}"
+    );
+
+    let bad_ext = handle_mcp_request_with_policy(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "write_sketch", "arguments": { "path": "mcp_test/evil.exe", "content": "x" } }
+        }),
+        McpPolicy {
+            allow_write: true,
+            allow_upload: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_ext["result"]["isError"], true);
+
+    let traversal = handle_mcp_request_with_policy(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "write_sketch", "arguments": { "path": "../escape.ino", "content": "x" } }
+        }),
+        McpPolicy {
+            allow_write: true,
+            allow_upload: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(traversal["result"]["isError"], true);
+
+    let upload_req = serde_json::json!({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": { "name": "upload_sketch", "arguments": {
+            "file_path": "mcp_test/mcp_test.ino", "fqbn": "esp32:esp32:esp32", "port": "COM9"
+        } }
+    });
+    let upload_denied = handle_mcp_request(&ws, &upload_req).await.unwrap();
+    assert_eq!(upload_denied["result"]["isError"], true);
+    assert!(upload_denied["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("--mcp-allow-upload"));
+
+    let bad_board = handle_mcp_request(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "lint_sketch", "arguments": { "path": "mcp_test/mcp_test.ino", "board_id": "evil" } }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_board["result"]["isError"], true);
+
+    let bad_profile = handle_mcp_request(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": "pid_autotune_calc", "arguments": { "tu": 0.5, "ku": 2.0, "profile": "evil" } }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_profile["result"]["isError"], true);
+
+    let bad_i2c = handle_mcp_request(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "i2c_pullup_calc", "arguments": {} }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_i2c["result"]["isError"], true);
+
+    let bad_log = handle_mcp_request(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": { "name": "analyze_crash_log", "arguments": {} }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_log["result"]["isError"], true);
+
+    let non_object_args = handle_mcp_request(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": "list_sketches", "arguments": [] }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(non_object_args["result"]["isError"], true);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn ai_validators_reject_unsafe_model_urls_and_mark_mutating_actions_for_approval() {
+    use astro::ai::{
+        extract_agent_actions, unified_system_prompt, validate_api_key, validate_base_url,
+        validate_model_name,
+    };
+
+    assert!(validate_model_name("gemini", "gemini-2.5-flash").is_ok());
+    assert!(validate_model_name("gemini", "models/../../secret").is_err());
+    assert!(validate_model_name("openai_compat", "deepseek/deepseek-chat").is_ok());
+    assert!(validate_model_name("openai_compat", "bad model").is_err());
+    assert!(validate_model_name("openai_compat", "bad?x=1").is_err());
+    assert!(validate_api_key("sk-123").is_ok());
+    assert!(validate_api_key("bad\nkey").is_err());
+    assert!(validate_api_key(&"a".repeat(5000)).is_err());
+
+    let creds = format!("{}user:pass@127.0.0.1/v1", "https://");
+    assert!(validate_base_url(&creds).is_err());
+    let metadata = format!("{}169.254.169.254/latest", "http://");
+    assert!(validate_base_url(&metadata).is_err());
+    for blocked in [
+        format!("{}169.254.169.253/latest", "http://"),
+        format!("{}100.100.100.200/latest", "http://"),
+        format!("{}[fd00:ec2::254]/latest", "http://"),
+        format!("{}metadata.google.internal/computeMetadata/v1", "http://"),
+        format!("{}metadata.azure.internal/metadata/instance", "http://"),
+    ] {
+        assert!(
+            validate_base_url(&blocked).is_err(),
+            "Expected metadata endpoint {:?} to be rejected",
+            blocked
+        );
+    }
+
+    let reply = r#"```astro_action
+{"tool": "replace_sketch", "summary": "patch", "args": {"code": "x"}}
+```
+```astro_action
+{"tool": "install_library", "summary": "lib", "args": {"name": "PID"}}
+```
+```astro_action
+{"tool": "send_serial", "summary": "tx", "args": {"line": "SET kp 1"}}
+```
+```astro_action
+{"tool": "set_pid", "summary": "pid", "args": {"kp": 1}}
+```"#;
+    let actions = extract_agent_actions(reply);
+    assert_eq!(actions.len(), 4);
+    assert!(actions.iter().all(|a| a.requires_approval));
+    assert!(unified_system_prompt().contains("SECURITY"));
+}
+
+fn make_test_state(tmp: &std::path::Path) -> astro::server::AppState {
+    use std::sync::Arc;
+    use tokio::sync::{broadcast, Mutex};
+
+    let store = Arc::new(Mutex::new(TelemetryStore::new(64, 64)));
+    let (tx, _) = broadcast::channel(16);
+    let (console_tx, _) = broadcast::channel(16);
+    let sim_params = Arc::new(Mutex::new(astro::simulator::SimulatorParams::default()));
+    let transport = Arc::new(Mutex::new(astro::ingest::TransportController::new(
+        astro::ingest::TransportMode::Demo { rate_hz: 100 },
+        store.clone(),
+        tx.clone(),
+        console_tx.clone(),
+        sim_params.clone(),
+    )));
+    astro::server::AppState {
+        store,
+        tx,
+        console_tx,
+        transport,
+        workspace: Arc::new(astro::workspace::WorkspaceManager::new(tmp.to_path_buf())),
+        channel_names: vec!["Set".into(), "Meas".into()],
+        sim_params,
+        build_lock: Arc::new(Mutex::new(())),
+        approvals: Arc::new(astro::security::ApprovalManager::new()),
+    }
+}
+
+async fn request_test_approval(
+    client: &reqwest::Client,
+    base: &str,
+    operation: &str,
+    target: &str,
+    params: serde_json::Value,
+) -> String {
+    let resp = client
+        .post(format!("{}/api/approvals", base))
+        .json(&serde_json::json!({
+            "operation": operation,
+            "target": target,
+            "params": params,
+        }))
+        .send()
+        .await
+        .expect("approval request");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    body["token"].as_str().expect("approval token").to_string()
+}
+
+#[tokio::test]
+async fn server_enforces_approval_binding_host_origin_and_headers() {
+    let tmp = std::env::temp_dir().join(format!("astro_test_http_security_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let app = astro::server::build_router(make_test_state(&tmp));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", addr);
+
+    // DNS-rebinding Host header rejection
+    let bad_host = client
+        .get(format!("{}/api/status", base))
+        .header("host", "evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_host.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // Static page carries hardening headers and no wildcard CORS
+    let index = client.get(format!("{}/", base)).send().await.unwrap();
+    assert_eq!(index.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        index.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    assert_eq!(index.headers().get("x-frame-options").unwrap(), "DENY");
+    assert!(index.headers().get("access-control-allow-origin").is_none());
+
+    // Cross-origin and cross-site mutations are rejected
+    let cross_origin = client
+        .post(format!("{}/api/approvals", base))
+        .header("origin", "http://evil.example")
+        .json(&serde_json::json!({
+            "operation": "write_file", "target": "x.ino", "params": { "content": "x" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let cross_site = client
+        .post(format!("{}/api/approvals", base))
+        .header("sec-fetch-site", "cross-site")
+        .json(&serde_json::json!({
+            "operation": "write_file", "target": "x.ino", "params": { "content": "x" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_site.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // Same-origin approval request succeeds
+    let same_origin = client
+        .post(format!("{}/api/approvals", base))
+        .header("origin", base.clone())
+        .json(&serde_json::json!({
+            "operation": "write_file", "target": "x.ino", "params": { "content": "x" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(same_origin.status(), reqwest::StatusCode::OK);
+
+    // Write without approval is rejected
+    let no_approval = client
+        .post(format!("{}/api/file", base))
+        .json(&serde_json::json!({ "path": "approval_test.ino", "content": "v1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_approval.status(), reqwest::StatusCode::FORBIDDEN);
+    let body: serde_json::Value = no_approval.json().await.unwrap();
+    assert_eq!(body["error"], "approval_required");
+
+    // Exact approval succeeds once
+    let token = request_test_approval(
+        &client,
+        &base,
+        "write_file",
+        "approval_test.ino",
+        serde_json::json!({ "content": "v1" }),
+    )
+    .await;
+    let write_ok = client
+        .post(format!("{}/api/file", base))
+        .header("x-astro-approval", &token)
+        .json(&serde_json::json!({ "path": "approval_test.ino", "content": "v1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(write_ok.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("approval_test.ino")).unwrap(),
+        "v1"
+    );
+
+    // Replay is rejected
+    let replay = client
+        .post(format!("{}/api/file", base))
+        .header("x-astro-approval", &token)
+        .json(&serde_json::json!({ "path": "approval_test.ino", "content": "v1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // Approval for one operation cannot authorize another
+    let write_token = request_test_approval(
+        &client,
+        &base,
+        "write_file",
+        "approval_test.ino",
+        serde_json::json!({ "content": "v1" }),
+    )
+    .await;
+    let mismatch = client
+        .delete(format!("{}/api/file?path=approval_test.ino", base))
+        .header("x-astro-approval", &write_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mismatch.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // Delete with its own approval succeeds
+    let delete_token = request_test_approval(
+        &client,
+        &base,
+        "delete_file",
+        "approval_test.ino",
+        serde_json::json!({}),
+    )
+    .await;
+    let delete_ok = client
+        .delete(format!("{}/api/file?path=approval_test.ino", base))
+        .header("x-astro-approval", &delete_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_ok.status(), reqwest::StatusCode::OK);
+    assert!(!tmp.join("approval_test.ino").exists());
+
+    // Serial send requires approval and rejects control characters
+    let bad_line = client
+        .post(format!("{}/api/serial/send", base))
+        .json(&serde_json::json!({ "line": "bad\nline" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_line.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let serial_no_approval = client
+        .post(format!("{}/api/serial/send", base))
+        .json(&serde_json::json!({ "line": "SET kp 1.0" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(serial_no_approval.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let serial_token = request_test_approval(
+        &client,
+        &base,
+        "serial_send",
+        "serial",
+        serde_json::json!({ "line": "SET kp 1.0" }),
+    )
+    .await;
+    let serial_ok = client
+        .post(format!("{}/api/serial/send", base))
+        .header("x-astro-approval", &serial_token)
+        .json(&serde_json::json!({ "line": "SET kp 1.0" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(serial_ok.status(), reqwest::StatusCode::OK);
+
+    // HEX serial send is validated and approval-bound
+    let hex_token = request_test_approval(
+        &client,
+        &base,
+        "serial_send",
+        "serial",
+        serde_json::json!({ "hex": "aa55" }),
+    )
+    .await;
+    let hex_ok = client
+        .post(format!("{}/api/serial/send", base))
+        .header("x-astro-approval", &hex_token)
+        .json(&serde_json::json!({ "hex": "aa55" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hex_ok.status(), reqwest::StatusCode::OK);
+
+    let bad_hex = client
+        .post(format!("{}/api/serial/send", base))
+        .json(&serde_json::json!({ "hex": "zz" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_hex.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Hardware/destructive endpoints reject missing approval before spawning anything
+    let upload_no_approval = client
+        .post(format!("{}/api/upload", base))
+        .json(&serde_json::json!({
+            "file_path": "bldc_pid_controller/bldc_pid_controller.ino",
+            "fqbn": "esp32:esp32:esp32",
+            "port": "COM9"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload_no_approval.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let ota_no_approval = client
+        .post(format!("{}/api/upload-ota", base))
+        .json(&serde_json::json!({
+            "file_path": "bldc_pid_controller/bldc_pid_controller.ino",
+            "fqbn": "esp32:esp32:esp32",
+            "host_ip": "192.168.1.50"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ota_no_approval.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let lib_no_approval = client
+        .post(format!("{}/api/libs/install", base))
+        .json(&serde_json::json!({ "name": "Simple FOC" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lib_no_approval.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let core_no_approval = client
+        .post(format!("{}/api/toolchain/install-core", base))
+        .json(&serde_json::json!({ "core_id": "esp32:esp32" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(core_no_approval.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let serial_connect_no_approval = client
+        .post(format!("{}/api/connect", base))
+        .json(&serde_json::json!({ "mode": "serial", "port": "COM9", "baud": 115200 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        serial_connect_no_approval.status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+
+    let bad_mode = client
+        .post(format!("{}/api/connect", base))
+        .json(&serde_json::json!({ "mode": "bogus" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_mode.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let demo_connect = client
+        .post(format!("{}/api/connect", base))
+        .json(&serde_json::json!({ "mode": "demo", "rate_hz": 100 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(demo_connect.status(), reqwest::StatusCode::OK);
+
+    // Workspace error mapping
+    let missing = client
+        .get(format!("{}/api/file?path=does_not_exist.ino", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let invalid = client
+        .get(format!("{}/api/file?path=../escape.ino", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let bad_diag = client
+        .post(format!("{}/api/diagnostics/analyze", base))
+        .json(&serde_json::json!({ "serial_log": "ok", "file_path": "../escape.ino" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_diag.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn server_requires_bearer_token_when_remote_auth_is_enabled() {
+    let tmp = std::env::temp_dir().join(format!("astro_test_http_auth_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let token = "test-token-0123456789abcdef";
+    let security = astro::security::SecurityConfig {
+        bind_is_loopback: false,
+        bind_ip: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+        auth_token: Some(token.to_string()),
+        require_auth: true,
+    };
+    let app = astro::server::build_router_with_security(make_test_state(&tmp), security);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", addr);
+
+    // Static UI shell is served without a token; API and WS are protected.
+    let index = client.get(format!("{}/", base)).send().await.unwrap();
+    assert_eq!(index.status(), reqwest::StatusCode::OK);
+
+    let no_token = client
+        .get(format!("{}/api/status", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_token.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(no_token.headers().get("www-authenticate").is_some());
+
+    let wrong_token = client
+        .get(format!("{}/api/status", base))
+        .header("authorization", "Bearer wrong-token-0123456789")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_token.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let bearer = client
+        .get(format!("{}/api/status", base))
+        .header("authorization", format!("Bearer {}", token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), reqwest::StatusCode::OK);
+
+    let query_token = client
+        .get(format!("{}/api/status?token={}", base, token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(query_token.status(), reqwest::StatusCode::OK);
+
+    let ws_no_token = client.get(format!("{}/ws", base)).send().await.unwrap();
+    assert_eq!(ws_no_token.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Cross-origin mutation is rejected even with a valid token.
+    let cross_origin = client
+        .post(format!("{}/api/approvals", base))
+        .header("authorization", format!("Bearer {}", token))
+        .header("origin", "http://evil.example")
+        .json(&serde_json::json!({
+            "operation": "write_file", "target": "x.ino", "params": { "content": "x" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+    server_handle.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }

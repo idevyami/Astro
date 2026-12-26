@@ -1,5 +1,5 @@
-use std::collections::VecDeque;
 use crate::protocol::TelemetryFrame;
+use std::collections::VecDeque;
 
 /// Bounded telemetry ring buffer with optional session recording and CSV export.
 pub struct TelemetryStore {

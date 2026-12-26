@@ -3,6 +3,126 @@
 All notable changes to **ASTRO** are documented in this file.
 The format follows Keep a Changelog and Semantic Versioning.
 
+## [Unreleased]
+
+Production-hardening pass on top of the 1.0.0 Gold Master tree. No release has
+been published from this working tree.
+
+### Security
+- **HTTP/WebSocket authentication:** Non-loopback binds require a bearer token
+  (`--auth-token` or `ASTRO_AUTH_TOKEN`, 16–256 URL-safe characters); if omitted,
+  ASTRO generates a random token and prints it to stderr. Loopback binds can
+  also enable auth. Tokens are compared in constant time and are never written
+  to the tracing log.
+- **Browser hardening:** Loopback `Host` allowlist blocks DNS rebinding;
+  mutating requests and WebSocket upgrades reject cross-origin `Origin` and
+  cross-site `Sec-Fetch-Site` headers; API responses add `nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `no-store`.
+- **Single-use approval grants:** Mutating endpoints (file write/delete, upload,
+  OTA, library/core install, serial/UDP connect, serial send) require an
+  `X-Astro-Approval` grant requested via `POST /api/approvals`. Grants are bound
+  to operation, target, and canonical parameter digest, expire after 120
+  seconds, are single-use, and are capped at 256 pending entries.
+- **MCP least privilege:** `write_sketch` and `upload_sketch` are denied by
+  default and require `--mcp-allow-write` / `--mcp-allow-upload`. Writes are
+  limited to firmware source extensions and 2 MiB; MCP lines are capped at
+  4 MiB; crash logs at 2 MiB; arguments, paths, FQBNs, ports, board IDs, PID
+  profiles, and I2C inputs are validated.
+- **Workspace hardening:** Canonical root containment, rejection of traversal,
+  absolute paths, hidden components, Windows reserved names, NTFS ADS, and
+  symlink/reparse-point escapes; 2 MiB read/write caps; atomic temp-file writes;
+  bounded directory walks; workspace-root delete protection.
+- **Toolchain hardening:** Bounded `arduino-cli` stdout/stderr capture (2 MiB),
+  timeouts with kill-and-wait cleanup, `kill_on_drop`, tightened FQBN/core/
+  library/ZIP/serial/OTA validators, and cached CLI/port detection.
+- **AI hardening:** Model name and API key validation; custom base URLs reject
+  embedded credentials and cloud metadata endpoints; mutating agent actions are
+  flagged for approval; system prompt warns against instructions embedded in
+  untrusted serial/sketch context.
+- **WebSocket/API limits:** 64 KiB WebSocket message/frame caps on both
+  telemetry and console sockets, allowlisted console commands, raw serial writes
+  rejected over WebSocket, serial line/hex validation, and a 2 MiB diagnostics
+  log cap.
+- **MCP schema accuracy:** corrected MCP tool descriptions for supported boards,
+  firmware source extensions, and PID auto-tune parameter names/aliases so
+  schemas match dispatch behavior.
+- **AI metadata protection:** expanded base-URL blocking to link-local IPv4/IPv6,
+  Alibaba Cloud metadata (100.100.100.200), AWS IPv6 metadata (fd00:ec2::254),
+  and common cloud metadata hostnames.
+
+### Reliability
+- Fixed mixed serial framing so printable/ANSI log lines and COBS binary frames
+  can share a port without corrupting each other.
+- Added `SendRawBytes` transport command support for demo, UDP, and serial
+  transports, and `Drop` cleanup for `TransportController`.
+- Added SIGTERM handling on Unix, WebSocket close/ping handling, structured
+  `error_kind` in build results, and consistent workspace error status mapping.
+- Frontend now bootstraps auth tokens from the URL into `sessionStorage`,
+  strips the token from the address bar, attaches auth headers to API and
+  WebSocket requests, requests approval grants for mutating actions, and rolls
+  back editor state if a save fails. Build and OTA flash now abort if a dirty
+  file cannot be saved, avoiding compilation/flashing of stale code.
+- Fixed a cross-platform Clippy `needless_bool` warning in the workspace
+  symlink/reparse-point check so Linux and macOS CI pass with `-D warnings`.
+- Failed `replace_sketch` agent saves now restore the originating tab's content
+  and dirty state (not only the visible editor), so rejected code cannot
+  reappear after switching tabs.
+- Telemetry CSV export now fetches `/api/export.csv` through the authenticated
+  fetch wrapper and downloads a blob, so authenticated sessions can export CSV.
+- Local ZIP library paths may contain spaces while still rejecting control
+  characters and leading `-`; git URLs still reject whitespace.
+- Corrected reverse-proxy guidance for the loopback Host allowlist (use a
+  private-interface bind with `--auth-token` for public hostnames).
+
+### Testing
+- **153/153 automated tests passing** (57 Rust: 12 unit + 45 integration; 96 Web
+  unit tests). Added coverage for approval binding/single-use/TTL, auth and
+  Host/Origin/security headers, workspace atomic writes/symlink/limits, mixed
+  serial framing, MCP policy/validation, AI validators/approval flags, security
+  client helpers, and MCP catalog alignment.
+- **Host-side compilation validation:** `arduino-cli` 1.6.1 with
+  `arduino:avr` 1.8.8 compiled `bldc_pid_controller.ino` for Arduino Uno R3,
+  Nano, and Mega 2560, plus `examples/arduino_cobs.ino` for Uno (all PASS).
+  Physical upload/serial/telemetry tests remain BLOCKED (no board attached).
+
+### Release Engineering
+- Unignored `Cargo.lock` (removed from `.gitignore`) so it can be committed,
+  and switched CI/release commands to `--locked`.
+- Added `esbuild` as an explicit web devDependency.
+- Release workflow now installs `rustfmt`/`clippy`, checks formatting on Linux,
+  runs clippy/tests/release build with `--locked`, and generates SHA-256
+  checksums for packaged artifacts.
+- CI now has least-privilege `contents: read` permissions, job timeouts, and a
+  dedicated `security-audit` job that installs `cargo-audit` 0.23.0 and audits
+  `Cargo.lock`, then installs `cargo-deny` 0.22.3 and runs `cargo deny check`
+  against the new minimal `deny.toml` (advisories, license allowlist, crates.io
+  source restriction, duplicate-version warnings).
+- CI and release workflows install `libudev-dev` and `pkg-config` on Linux so
+  `serialport`/`libudev-sys` builds on Ubuntu runners.
+- Updated yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and
+  `pin-project-lite` 0.2.17 to non-yanked versions; `cargo audit` reports 0
+  vulnerabilities and 0 warnings across 223 Rust dependencies.
+
+### Documentation
+- Updated `README.md`, `SECURITY.md`, `CHANGELOG.md`, and `CONTRIBUTING.md` for
+  auth, approvals, MCP opt-in flags, test counts, binary size, and limitations.
+- Added `HARDWARE_VALIDATION.md` (board matrix, exact commands, safety and
+  evidence guidance; all physical checks NOT TESTED/BLOCKED), `DEPLOYMENT_SECURITY.md`
+  (TLS, rate-limiting, and persistent-approval recommendations), and
+  `RELEASE_CHECKLIST.md`.
+
+### Known Limitations / Not Run
+- Physical hardware validation was **NOT RUN** (no supported boards or
+  USB-serial adapters attached; only Intel AMT SOL `COM3` is present). A local
+  isolated `arduino-cli` 1.6.1 + `arduino:avr` 1.8.8 toolchain compiled the
+  validation sketch for Arduino Uno R3, Nano, and Mega 2560 (PASS), but upload,
+  serial, telemetry, reconnection, and physical behavior remain BLOCKED for all
+  boards; ESP32/ESP32-S3/Teensy/RP2040/STM32 toolchains were not installed.
+- `cargo audit` 0.23.0 reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans, licenses, and sources OK (0 errors; duplicate-version warnings only).
+- Timeout cleanup kills the direct child process; grandchildren may survive.
+- Workspace symlink/TOCTOU protection is best-effort, not `openat2`-equivalent.
+- No built-in TLS, rate limiting, persistent approvals, or OS sandbox.
+
 ## [1.0.0] - 2026-12-23
 
 First Gold Master single-binary release of ASTRO — Robotics Embedded IDE & Telemetry Studio.

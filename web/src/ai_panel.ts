@@ -2234,6 +2234,7 @@ export async function parseAiChatResponse(
 
   if (!res.ok) {
     const errMsg =
+      (obj && typeof obj.message === "string" && obj.message.trim()) ||
       (obj && typeof obj.error === "string" && obj.error.trim()) ||
       `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}${raw.trim() ? `: ${raw.trim().slice(0, 180)}` : ""}`;
     return { ok: false, reply: "", actions: [], error: errMsg };
