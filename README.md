@@ -118,7 +118,7 @@ cargo build --release --locked
 
 ### 4. CLI Modes
 ```bash
-# Run as an MCP Server for Cursor / Claude Desktop / Antigravity (read-only by default)
+# Run as an MCP Server for Cursor / Claude Desktop / Antigravity (no source writes or uploads by default)
 ./target/release/astro --mcp --workspace sketches
 
 # Explicitly opt in to MCP workspace writes and/or firmware flashing
@@ -159,8 +159,8 @@ See [SECURITY.md](SECURITY.md) for the full threat model, limitations, and vulne
 ## Validation Status & Known Limitations
 
 - **Automated tests:** 153/153 passing (57 Rust: 12 unit + 45 integration; 96 Web unit tests), `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `npm run build`, and `cargo build --release --locked` all pass in the validation environment.
-- **Hardware validation:** **NOT TESTED / BLOCKED** — no supported physical board or USB-serial adapter was detected (the only serial port, `COM3`, is Intel AMT SOL), and `arduino-cli` is not installed. See [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) for the board matrix, exact commands, and required procedure.
-- **Dependency audit:** `cargo audit` (0.23.0, 1,691 advisories) reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` is not configured and was not run.
+- **Hardware validation:** **BLOCKED for physical tests** — no supported physical board or USB-serial adapter was detected (the only serial port, `COM3`, is Intel AMT SOL). A local isolated `arduino-cli` 1.6.1 + `arduino:avr` 1.8.8 toolchain compiled the validation sketch for Arduino Uno R3, Nano, and Mega 2560 (PASS), but upload, serial, telemetry, reconnection, and physical behavior remain BLOCKED; ESP32/ESP32-S3/Teensy/RP2040/STM32 toolchains were not installed. See [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) for the board matrix, exact commands, and required procedure.
+- **Dependency audit:** `cargo audit` (0.23.0, 1,691 advisories) reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans, licenses, and sources OK (0 errors; duplicate-version warnings only).
 - **Process cleanup:** Timed-out `arduino-cli` commands kill and wait on the direct child process; grandchild processes may survive on some platforms.
 - **Workspace TOCTOU:** Symlink/reparse-point rejection and canonical containment are best-effort and do not provide `openat2`/capability-based race-free guarantees.
 - **Approval state:** Grants are held in memory only and are lost on restart; there is no rate limiting or built-in TLS.

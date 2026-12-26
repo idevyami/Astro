@@ -80,6 +80,10 @@ been published from this working tree.
   Host/Origin/security headers, workspace atomic writes/symlink/limits, mixed
   serial framing, MCP policy/validation, AI validators/approval flags, security
   client helpers, and MCP catalog alignment.
+- **Host-side compilation validation:** `arduino-cli` 1.6.1 with
+  `arduino:avr` 1.8.8 compiled `bldc_pid_controller.ino` for Arduino Uno R3,
+  Nano, and Mega 2560, plus `examples/arduino_cobs.ino` for Uno (all PASS).
+  Physical upload/serial/telemetry tests remain BLOCKED (no board attached).
 
 ### Release Engineering
 - Unignored `Cargo.lock` (removed from `.gitignore`) so it can be committed,
@@ -90,7 +94,9 @@ been published from this working tree.
   checksums for packaged artifacts.
 - CI now has least-privilege `contents: read` permissions, job timeouts, and a
   dedicated `security-audit` job that installs `cargo-audit` 0.23.0 and audits
-  `Cargo.lock`.
+  `Cargo.lock`, then installs `cargo-deny` 0.22.3 and runs `cargo deny check`
+  against the new minimal `deny.toml` (advisories, license allowlist, crates.io
+  source restriction, duplicate-version warnings).
 - CI and release workflows install `libudev-dev` and `pkg-config` on Linux so
   `serialport`/`libudev-sys` builds on Ubuntu runners.
 - Updated yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and
@@ -106,9 +112,13 @@ been published from this working tree.
   `RELEASE_CHECKLIST.md`.
 
 ### Known Limitations / Not Run
-- Physical hardware validation was **NOT RUN** (no boards, serial adapters, or
-  `arduino-cli` available in the validation environment).
-- `cargo audit` 0.23.0 reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` is not configured and was not run.
+- Physical hardware validation was **NOT RUN** (no supported boards or
+  USB-serial adapters attached; only Intel AMT SOL `COM3` is present). A local
+  isolated `arduino-cli` 1.6.1 + `arduino:avr` 1.8.8 toolchain compiled the
+  validation sketch for Arduino Uno R3, Nano, and Mega 2560 (PASS), but upload,
+  serial, telemetry, reconnection, and physical behavior remain BLOCKED for all
+  boards; ESP32/ESP32-S3/Teensy/RP2040/STM32 toolchains were not installed.
+- `cargo audit` 0.23.0 reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans, licenses, and sources OK (0 errors; duplicate-version warnings only).
 - Timeout cleanup kills the direct child process; grandchildren may survive.
 - Workspace symlink/TOCTOU protection is best-effort, not `openat2`-equivalent.
 - No built-in TLS, rate limiting, persistent approvals, or OS sandbox.

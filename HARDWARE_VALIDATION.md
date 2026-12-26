@@ -13,7 +13,10 @@ boards, USB-serial adapters, or `arduino-cli` toolchains.
 | Host OS | Windows x86_64 (DESKTOP-14C4O82) |
 | Rust | 1.100.1 |
 | Node.js / npm | 24.11.1 / 11.6.2 |
-| `arduino-cli` | Not installed (`arduino-cli: command not found`) |
+| `arduino-cli` | 1.6.1 (commit `36efbd95c`), local isolated install; not on the global `PATH` |
+| Installed board core | `arduino:avr` 1.8.8 only |
+| AVR compiler | `avr-gcc` 7.3.0 (Atmel 3.6.1 Arduino7); `avrdude` 8.0.0-arduino1 installed |
+| Other board cores | Not installed (`esp32:esp32`, `rp2040:rp2040`, `STMicroelectronics:stm32`, `teensy:avr`) |
 | Serial ports detected | `COM3` only |
 | `COM3` identification | Intel(R) Active Management Technology - SOL (`PCI\VEN_8086&DEV_06E3&SUBSYS_8780103C&REV_00\3&11583659&0&B3`) |
 | Supported MCU boards attached | None detected |
@@ -21,7 +24,10 @@ boards, USB-serial adapters, or `arduino-cli` toolchains.
 
 `COM3` is an Intel AMT Serial-over-LAN management port, **not** a supported
 ESP32/Arduino/Teensy/RP2040/STM32 board. Do not flash or send firmware to it.
-No physical hardware test was executed in this environment.
+No physical hardware test was executed in this environment. The isolated
+`arduino-cli` installation and its data/download directories live outside the
+repository and outside the global Arduino data directory; no global Arduino
+packages were installed.
 
 ## Status Legend
 
@@ -35,16 +41,53 @@ No physical hardware test was executed in this environment.
 
 ## Board Matrix
 
-| Board | FQBN | Toolchain availability | Compilation | Upload | Serial communication | Telemetry | Reconnection | Physical behavior | Environment / date | Evidence / log reference | Validation status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| ESP32 DevKit v1 | `esp32:esp32:esp32` | BLOCKED (`arduino-cli` absent) | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | Windows x86_64, 2026-12-26 | None | NOT TESTED |
-| ESP32-S3 DevKitC | `esp32:esp32:esp32s3` | BLOCKED (`arduino-cli` absent) | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | Windows x86_64, 2026-12-26 | None | NOT TESTED |
-| Teensy 4.1 | `teensy:avr:teensy41` | BLOCKED (`arduino-cli` absent) | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | Windows x86_64, 2026-12-26 | None | NOT TESTED |
-| Raspberry Pi Pico (RP2040) | `rp2040:rp2040:rpipico` | BLOCKED (`arduino-cli` absent) | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | Windows x86_64, 2026-12-26 | None | NOT TESTED |
-| STM32F103C8 Blue Pill | `STMicroelectronics:stm32:GenF1` | BLOCKED (`arduino-cli` absent) | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | Windows x86_64, 2026-12-26 | None | NOT TESTED |
-| Arduino Uno R3 | `arduino:avr:uno` | BLOCKED (`arduino-cli` absent) | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | Windows x86_64, 2026-12-26 | None | NOT TESTED |
-| Arduino Nano | `arduino:avr:nano` | BLOCKED (`arduino-cli` absent) | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | Windows x86_64, 2026-12-26 | None | NOT TESTED |
-| Arduino Mega 2560 | `arduino:avr:mega` | BLOCKED (`arduino-cli` absent) | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED | Windows x86_64, 2026-12-26 | None | NOT TESTED |
+| Board | FQBN | Required core / compiler | Compilation | Upload | Serial | Telemetry | Reconnection | Physical | Test date | Test environment | Evidence | Final status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| ESP32 DevKit v1 | `esp32:esp32:esp32` | `esp32:esp32` 4.0.0 + `xtensa-esp-elf` (not installed) | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | 2026-12-26 | Windows x86_64; no board; core not installed | None | BLOCKED |
+| ESP32-S3 DevKitC | `esp32:esp32:esp32s3` | `esp32:esp32` 4.0.0 + `xtensa-esp-elf` (not installed) | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | 2026-12-26 | Windows x86_64; no board; core not installed | None | BLOCKED |
+| Teensy 4.1 | `teensy:avr:teensy41` | `teensy:avr` 1.56.2 + `teensy-compile` (not installed) | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | 2026-12-26 | Windows x86_64; no board; core not installed | None | BLOCKED |
+| Raspberry Pi Pico (RP2040) | `rp2040:rp2040:rpipico` | `rp2040:rp2040` 6.5.0 + `pqt-gcc` (not installed) | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | 2026-12-26 | Windows x86_64; no board; core not installed | None | BLOCKED |
+| STM32F103C8 Blue Pill | `STMicroelectronics:stm32:GenF1` | `STMicroelectronics:stm32` 2.0.0 + `xpack-arm-none-eabi-gcc` (not installed) | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | 2026-12-26 | Windows x86_64; no board; core not installed | None | BLOCKED |
+| Arduino Uno R3 | `arduino:avr:uno` | `arduino:avr` 1.8.8 + `avr-gcc` 7.3.0 | PASS | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | 2026-12-26 | Windows x86_64; no board; AVR core installed | Compilation Evidence § Uno | BLOCKED (hardware unavailable) |
+| Arduino Nano | `arduino:avr:nano` | `arduino:avr` 1.8.8 + `avr-gcc` 7.3.0 | PASS | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | 2026-12-26 | Windows x86_64; no board; AVR core installed | Compilation Evidence § Nano | BLOCKED (hardware unavailable) |
+| Arduino Mega 2560 | `arduino:avr:mega` | `arduino:avr` 1.8.8 + `avr-gcc` 7.3.0 | PASS | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | 2026-12-26 | Windows x86_64; no board; AVR core installed | Compilation Evidence § Mega | BLOCKED (hardware unavailable) |
+
+## Compilation Evidence (Host Toolchain Only)
+
+Compilation proves the selected core/compiler can build the validation sketch.
+It does **not** prove firmware upload, serial communication, telemetry, or
+physical board behavior.
+
+- **Toolchain:** `arduino-cli` 1.6.1 (commit `36efbd95c`), `arduino:avr` 1.8.8,
+  `avr-gcc` 7.3.0 (Atmel 3.6.1 Arduino7), `avrdude` 8.0.0-arduino1.
+- **Isolation:** `arduino-cli` and its data/download directories were installed
+  under a local validation workspace, not on the global `PATH` and not in the
+  global Arduino data directory.
+- **Sketch:** `sketches/bldc_pid_controller/bldc_pid_controller.ino` for all
+  three AVR boards; `examples/arduino_cobs.ino` (copied into a folder named
+  `arduino_cobs` because `arduino-cli` requires the sketch folder name to match
+  the `.ino` file) for the Uno telemetry example.
+
+Exact command shape (run from the repository root; `$ARDUINO_CLI` and
+`$ARDUINO_CONFIG` point to the isolated local install and its config file):
+
+```bash
+"$ARDUINO_CLI" --config-file "$ARDUINO_CONFIG" compile \
+  --fqbn arduino:avr:uno \
+  --output-dir "$OUT/uno" \
+  sketches/bldc_pid_controller/bldc_pid_controller.ino
+```
+
+| Target | FQBN | Sketch | Result | Flash / RAM output |
+| :--- | :--- | :--- | :--- | :--- |
+| Arduino Uno R3 | `arduino:avr:uno` | `bldc_pid_controller.ino` | PASS (exit 0) | 7,590 bytes (23%) flash; 322 bytes (15%) RAM |
+| Arduino Nano | `arduino:avr:nano` | `bldc_pid_controller.ino` | PASS (exit 0) | 7,590 bytes (24%) flash; 322 bytes (15%) RAM |
+| Arduino Mega 2560 | `arduino:avr:mega` | `bldc_pid_controller.ino` | PASS (exit 0) | 8,068 bytes (3%) flash; 322 bytes (3%) RAM |
+| Arduino Uno R3 | `arduino:avr:uno` | `arduino_cobs.ino` | PASS (exit 0) | 7,216 bytes (22%) flash; 284 bytes (13%) RAM |
+
+Raw compile logs and `.hex`/`.elf` outputs were retained in the validator's
+local workspace outside the repository. No upload was attempted because no
+supported board is attached.
 
 ## Simulated and Host-Side Coverage (Not Hardware Validation)
 
@@ -273,9 +316,19 @@ serial captures. Do not mark a board PASS from compilation alone.
 
 ## Current Blockers
 
-- `arduino-cli` is not installed on the validation host.
-- No supported MCU board or USB-serial adapter is attached; only Intel AMT SOL
-  (`COM3`) is present.
-- Therefore every board remains **NOT TESTED**, and toolchain availability is
-  **BLOCKED**. Re-run this procedure after installing `arduino-cli`, the target
-  board core, and connecting the board.
+- **Physical hardware:** no supported MCU board or USB-serial adapter is
+  attached; only Intel AMT SOL (`COM3`) is present. Do not flash `COM3`.
+- **Toolchains:** only `arduino:avr` 1.8.8 is installed. The following required
+  cores/toolchains are not installed in the isolated validation toolchain:
+  - `esp32:esp32` 4.0.0 + `xtensa-esp-elf` (ESP32 DevKit v1, ESP32-S3 DevKitC)
+  - `teensy:avr` 1.56.2 + `teensy-compile` (Teensy 4.1)
+  - `rp2040:rp2040` 6.5.0 + `pqt-gcc` (Raspberry Pi Pico)
+  - `STMicroelectronics:stm32` 2.0.0 + `xpack-arm-none-eabi-gcc` (STM32F103C8 Blue Pill)
+- **Result:** compilation is **PASS** for Arduino Uno R3, Arduino Nano, and
+  Arduino Mega 2560 (and the Uno COBS example); compilation is **BLOCKED** for
+  the other five boards. Upload, serial communication, telemetry, reconnection,
+  and physical behavior are **BLOCKED** for every board because no supported
+  hardware is attached.
+- **Required to finish:** connect each supported board with a data-capable USB
+  cable (or a known USB-UART adapter), install the matching core/toolchain, and
+  execute the procedure above. Do not mark a board PASS from compilation alone.

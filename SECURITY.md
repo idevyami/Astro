@@ -75,13 +75,17 @@ restart.
 
 ### MCP Server Least Privilege
 
-The stdio MCP server (`astro --mcp`) is read-only by default:
+The stdio MCP server (`astro --mcp`) denies source writes and hardware uploads
+by default:
 
 - `write_sketch` is denied unless the server is started with
   `--mcp-allow-write`. Writes are restricted to firmware source extensions
   (`.ino`, `.h`, `.hpp`, `.cpp`, `.c`, `.cc`, `.cxx`, `.S`) and 2 MiB.
 - `upload_sketch` is denied unless the server is started with
   `--mcp-allow-upload`.
+- `compile_sketch` is allowed by default and writes build artifacts under the
+  sketch's `.astro_build` directory; it does not modify source files or flash
+  hardware.
 - Requests are capped at 4 MiB per line; crash-log analysis is capped at 2 MiB.
 - Tool arguments must be JSON objects; paths are resolved through the workspace
   safety checks; FQBNs, serial ports, board IDs, PID profiles, and I2C inputs
@@ -163,7 +167,8 @@ grants in memory for v1.0.0.
   warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/
   `serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to
   non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web
-  dependencies. `cargo deny` is not configured and was not run.
+  dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans,
+  licenses, and sources OK (0 errors; duplicate-version warnings only).
 
 ## Reporting a Vulnerability
 

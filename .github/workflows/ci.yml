@@ -71,3 +71,9 @@ jobs:
 
       - name: Audit Cargo.lock
         run: cargo audit
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.22.3 --locked
+
+      - name: Check dependency policy
+        run: cargo deny check
