@@ -43,6 +43,13 @@ packages were installed.
 - This is host-side diagnostics validation only; it does not validate flashing
   or serial behavior on physical hardware.
 
+### Cross-Platform Verification (Host-Side)
+
+- **Windows x86_64 (native):** `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked --offline -- -D warnings`, `cargo test --all-targets --locked --offline` (81/81: 25 unit + 56 integration), `npm test` (98/98), `npm run build`, and `cargo build --release --locked --offline` passed. Release runtime smoke verified `/api/status`, USB doctor (`COM3` -> `do_not_flash`), workspace junction escape rejection, `.astro_build` junction rejection, conflict-safe file operations, live build cancellation, and post-cancel compile recovery.
+- **Linux x86_64 (WSL Ubuntu 24.04, Rust 1.101.0, Node 22.24.0):** `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --all-targets --locked` (80/80: 24 unit + 56 integration), `npm test` (98/98), `npm run build`, and `cargo build --release --locked` passed. Linux release smoke verified `/api/status`, `/api/usb/doctor` (no ports), symlink directory/file escape rejection, `.astro_build` symlink rejection, idle cancel, and frontend serving.
+- **macOS:** Not runtime-tested. Cross-compilation from Windows was blocked by the missing macOS C compiler/SDK (`ring` build script could not find `cc`). macOS-specific process-group, no-follow, and `renamex_np` code paths were reviewed but not executed.
+- These are host-side checks only; they do not validate physical hardware, flashing, or serial behavior.
+
 ## Status Legend
 
 - **PASS** — Executed on the listed hardware/toolchain with captured evidence.
@@ -107,7 +114,8 @@ supported board is attached.
 
 | Check | Status | Evidence |
 | :--- | :--- | :--- |
-| Rust unit + integration tests | SIMULATED ONLY | `cargo test --all-targets --locked`: 81 passed (25 unit + 56 integration) |
+| Rust unit + integration tests (Windows) | SIMULATED ONLY | `cargo test --all-targets --locked`: 81 passed (25 unit + 56 integration) |
+| Rust unit + integration tests (Linux WSL) | SIMULATED ONLY | `cargo test --all-targets --locked`: 80 passed (24 unit + 56 integration) |
 | Web unit tests | SIMULATED ONLY | `cd web && npm test`: 98 passed |
 | Built-in 1 kHz simulator | SIMULATED ONLY | `astro --demo`; `/api/status` reports `SIMULATOR (1000 Hz)` |
 | COBS + CRC-16 wire benchmark | SIMULATED ONLY | `astro --bench`: 1,000,000 packets in 0.672 s; 1,487,437 packets/sec; 73.76 MiB/sec |

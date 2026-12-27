@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// Maximum size of a single workspace file read or written through ASTRO.
 pub const MAX_WORKSPACE_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -10,6 +11,7 @@ const MAX_WALK_DEPTH: usize = 32;
 const MAX_WALK_ENTRIES: usize = 10_000;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static RENAME_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileEntry {
@@ -588,6 +590,9 @@ impl WorkspaceManager {
 
     /// Renames a workspace file or directory without overwriting an existing target.
     pub fn rename_file(&self, from: &str, to: &str) -> Result<(), WorkspaceError> {
+        let _rename_guard = RENAME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let from_full = self.resolve_safe(from)?;
         let to_full = self.resolve_safe(to)?;
         self.verify_path_contained(&from_full, from, false)?;
@@ -659,7 +664,7 @@ impl WorkspaceManager {
                 }
             }
         }
-        match fs::rename(&from_full, &to_full) {
+        match rename_noreplace(&from_full, &to_full) {
             Ok(()) => {
                 sync_parent_dir(&to_parent);
                 if let Some(from_parent) = from_full.parent() {
@@ -859,6 +864,113 @@ fn normalize_windows_path(path: &Path) -> String {
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_lowercase()
+}
+
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from_c = CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        let to_c = CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        // SAFETY:
+        // Operation: `libc::renameat2(AT_FDCWD, from_c, AT_FDCWD, to_c, RENAME_NOREPLACE)`.
+        // Contract: both path pointers must be valid NUL-terminated C strings;
+        // `AT_FDCWD` is a valid directory fd selector and `RENAME_NOREPLACE` is a
+        // valid flag for `renameat2`.
+        // Evidence: `from_c` and `to_c` are live `CString` values created from the
+        // `Path` byte representations and remain alive for the call; their
+        // `as_ptr()` values are valid NUL-terminated pointers. No Rust reference
+        // aliases them during the FFI call. `AT_FDCWD` and `RENAME_NOREPLACE` are
+        // libc constants for Linux.
+        // Postcondition: on success the rename is atomic and fails with `EEXIST`
+        // instead of replacing an existing target; on failure the OS error is
+        // returned and neither path is modified by this call.
+        let rc = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from_c.as_ptr(),
+                libc::AT_FDCWD,
+                to_c.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from_c = CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        let to_c = CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        // SAFETY:
+        // Operation: `libc::renamex_np(from_c, to_c, RENAME_EXCL)`.
+        // Contract: both path pointers must be valid NUL-terminated C strings;
+        // `RENAME_EXCL` is a valid flag for `renamex_np` on macOS.
+        // Evidence: `from_c` and `to_c` are live `CString` values created from the
+        // `Path` byte representations and remain alive for the call; their
+        // `as_ptr()` values are valid NUL-terminated pointers. No Rust reference
+        // aliases them during the FFI call. `RENAME_EXCL` is the libc constant for
+        // macOS exclusive rename.
+        // Postcondition: on success the rename is atomic and fails with `EEXIST`
+        // instead of replacing an existing target; on failure the OS error is
+        // returned and neither path is modified by this call.
+        let rc = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let from_w: Vec<u16> = from
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let to_w: Vec<u16> = to
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY:
+        // Operation: `MoveFileExW(from_w, to_w, 0)`.
+        // Contract: both path pointers must be valid NUL-terminated UTF-16
+        // strings; `dwFlags` must be a valid combination of `MOVEFILE_*` flags.
+        // Evidence: `from_w` and `to_w` are live `Vec<u16>` values containing the
+        // UTF-16 encoding of the paths followed by a NUL terminator; their
+        // `as_ptr()` values are valid NUL-terminated pointers. No Rust reference
+        // aliases them during the FFI call. Passing `0` omits
+        // `MOVEFILE_REPLACE_EXISTING`, so an existing target is not replaced.
+        // Postcondition: on success the file or directory is moved only if the
+        // target did not exist; on failure the OS error is returned and neither
+        // path is modified by this call.
+        let ok = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        std::fs::rename(from, to)
+    }
 }
 
 fn sync_parent_dir(parent: &Path) {

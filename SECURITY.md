@@ -111,8 +111,11 @@ by default:
   flush/sync, and atomic rename so a failed write preserves the original file.
 - Create-only writes, duplicates, and renames refuse to overwrite an existing
   target (HTTP 409) and preserve both source and target on conflict. File
-  renames use an atomic hard-link-then-unlink sequence where supported; renames
-  reject moving a directory into itself.
+  renames use an atomic hard-link-then-unlink sequence where supported;
+  directory renames and fallback file renames use no-replace primitives
+  (`renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS,
+  and `MoveFileExW` without replace on Windows), with in-process renames
+  serialized. Renames reject moving a directory into itself.
 - Directory walks are bounded by depth and entry count; symlinks are skipped.
   Deleting the workspace root is refused.
 - **Residual TOCTOU risk:** path-based operations (`rename`, `delete`, and the
@@ -195,20 +198,21 @@ grants in memory for v1.0.0.
   `arduino-cli`; all board checks are NOT TESTED/BLOCKED. See
   [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md).
 - **Process-tree cleanup:** Windows Job Objects and Unix process groups are
-  implemented and covered by host-side tests on Windows. If Windows job
-  assignment/termination fails, the fallback `taskkill /T /F` plus direct-child
-  kill may still leave descendants if the OS refuses both; cleanup failures are
-  reported. Unix process-group cleanup is implemented but was not runtime-tested
-  on Linux/macOS in this environment.
+  implemented and covered by host-side tests on Windows and Linux (WSL Ubuntu
+  24.04). If Windows job assignment/termination fails, the fallback
+  `taskkill /T /F` plus direct-child kill may still leave descendants if the OS
+  refuses both; cleanup failures are reported. Linux process-group cleanup was
+  runtime-tested; macOS process-group cleanup was not runtime-tested.
 - **Workspace TOCTOU:** Symlink/reparse-point rejection, canonical containment,
   no-follow final opens, and Windows handle-path verification are implemented,
   but path-based rename/delete/link operations still have a residual
   check-to-use window against a concurrent local attacker. This is not an
   `openat2` or capability-based sandbox.
 - **Live build output streaming:** Build/upload/install output is captured with
-  bounded buffers and returned as a structured result after completion; live
-  streaming is not implemented in this pass. Cancellation and final structured
-  stdout/stderr remain available.
+  bounded 2 MiB buffers and returned as a structured result after completion;
+  live streaming is deferred. Cancellation and final structured stdout/stderr
+  remain available. Streaming would require a new authenticated build-event
+  WebSocket contract plus backpressure and process-cleanup integration.
 - **No OS sandbox:** `arduino-cli` and `addr2line` run with the user's
   privileges; ASTRO does not sandbox them.
 - **In-memory approvals:** Approval grants are not persisted and there is no

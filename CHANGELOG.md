@@ -20,9 +20,13 @@ been published from this working tree.
 - **Workspace containment hardening:** Re-verifies containment before/after
   mutations, rejects workspace-root replacement, opens final files with
   no-follow semantics, verifies Windows handle final paths, and uses
-  hard-link-then-unlink for conflict-safe file renames. Added adversarial tests
-  for symlink/junction escapes, nested links, parent/root replacement, existing
-  target conflicts, concurrent create/duplicate/rename races, and temporary-file
+  hard-link-then-unlink for conflict-safe file renames. Directory renames and
+  fallback file renames now use platform no-replace primitives
+  (`renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS,
+  `MoveFileExW` without replace on Windows), with in-process renames serialized.
+  Added adversarial tests for symlink/junction escapes, nested links,
+  parent/root replacement, existing target conflicts, concurrent
+  create/duplicate/file-rename/directory-rename races, and temporary-file
   cleanup. Residual path-based TOCTOU risk is documented in `SECURITY.md`.
 - **MCP build artifact safety:** MCP compile/upload resolve sketch files through
   `WorkspaceManager::resolve_sketch_dir`; `.astro_build` is rejected if it is a
@@ -111,7 +115,9 @@ been published from this working tree.
   atomic filesystem operation instead of write-then-delete.
 - Added cancellation for active compile, upload, OTA, and install operations via
   `POST /api/build/cancel` and a Build dock CANCEL control; cancelled results
-  report `error_kind: "cancelled"`.
+  report `error_kind: "cancelled"`. Build start and cancel requests are
+  serialized so a cancel arriving immediately after a build starts cannot be
+  overwritten by the start path's flag reset.
 - Fixed `/api/status` holding the telemetry store lock across `arduino-cli`
   detection, which could stall ingest/simulator frames during status requests.
 - `dropped_frames` now counts WebSocket backpressure/recording-cap drops instead
@@ -148,6 +154,14 @@ been published from this working tree.
   accounting, unknown API/WS 404s, board-core catalog coverage, shared board
   catalog consistency, mixed serial framing, MCP policy/validation, AI
   validators/approval flags, security client helpers, and MCP catalog alignment.
+- **Linux host verification (WSL Ubuntu 24.04, Rust 1.101.0, Node 22.24.0):**
+  `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`,
+  `cargo test --all-targets --locked` (80/80: 24 unit + 56 integration),
+  `npm test` (98/98), `npm run build`, and `cargo build --release --locked` all
+  passed. Linux release smoke verified `/api/status`, USB doctor, symlink
+  directory/file escape rejection, `.astro_build` symlink rejection, idle
+  cancel, and frontend serving. macOS was not runtime-tested; macOS
+  cross-compilation was blocked by the missing macOS C toolchain/SDK.
 - **Host-side compilation validation:** `arduino-cli` 1.6.1 with
   `arduino:avr` 1.8.8 compiled `bldc_pid_controller.ino` for Arduino Uno R3,
   Nano, and Mega 2560, plus `examples/arduino_cobs.ino` for Uno (all PASS).
@@ -167,6 +181,10 @@ been published from this working tree.
   source restriction, duplicate-version warnings).
 - CI and release workflows install `libudev-dev` and `pkg-config` on Linux so
   `serialport`/`libudev-sys` builds on Ubuntu runners.
+- CI `security-audit` now also runs `npm audit --package-lock-only --audit-level=high`.
+  The release workflow uploads per-platform artifacts from matrix jobs and
+  publishes them from a single least-privilege `publish-release` job, avoiding
+  missing-file globs and concurrent release creation.
 - Updated yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and
   `pin-project-lite` 0.2.17 to non-yanked versions; `cargo audit` reports 0
   vulnerabilities and 0 warnings across 223 Rust dependencies.
@@ -191,8 +209,8 @@ been published from this working tree.
 - `cargo audit` 0.23.0 reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans, licenses, and sources OK (0 errors; duplicate-version warnings only).
 - Process-tree cleanup terminates descendants and reaps the direct child on
   timeout, cancellation, wait failure, and future drop; Windows fallback
-  failures are reported, and Unix process-group cleanup was not runtime-tested
-  on Linux/macOS in this environment.
+  failures are reported. Linux process-group cleanup was runtime-tested in WSL
+  Ubuntu 24.04; macOS process-group cleanup was not runtime-tested.
 - Workspace symlink/TOCTOU protection is best-effort, not `openat2`-equivalent;
   path-based rename/delete/link operations retain a residual check-to-use window.
 - No built-in TLS, rate limiting, persistent approvals, or OS sandbox.

@@ -170,6 +170,13 @@ fn workspace_conflict_safe_create_duplicate_and_rename_preserve_targets() {
     ws.write_file("folder/child.ino", "child").unwrap();
     assert!(ws.rename_file("folder", "folder/nested").is_err());
     assert_eq!(ws.read_file("folder/child.ino").unwrap(), "child");
+
+    ws.write_file("folder_a/a.ino", "a").unwrap();
+    ws.write_file("folder_b/b.ino", "b").unwrap();
+    let err = ws.rename_file("folder_a", "folder_b").unwrap_err();
+    assert!(matches!(err, WorkspaceError::AlreadyExists(_)));
+    assert_eq!(ws.read_file("folder_a/a.ino").unwrap(), "a");
+    assert_eq!(ws.read_file("folder_b/b.ino").unwrap(), "b");
     assert!(matches!(
         ws.rename_file("missing.ino", "missing.ino").unwrap_err(),
         WorkspaceError::NotFound(_)
@@ -2139,6 +2146,44 @@ fn workspace_concurrent_create_duplicate_and_rename_are_conflict_safe() {
     )));
     assert_eq!(ws.read_file("race_rename.ino").unwrap(), "rename");
     assert!(ws.read_file("rename_source.ino").is_err());
+
+    ws.write_file("dir_a/a.ino", "a").unwrap();
+    ws.write_file("dir_b/b.ino", "b").unwrap();
+    let barrier = Arc::new(Barrier::new(8));
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let ws = ws.clone();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            if i % 2 == 0 {
+                ws.rename_file("dir_a", "race_dir")
+            } else {
+                ws.rename_file("dir_b", "race_dir")
+            }
+        }));
+    }
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(results.iter().filter(|r| r.is_err()).all(|r| matches!(
+        r,
+        Err(WorkspaceError::AlreadyExists(_)) | Err(WorkspaceError::NotFound(_))
+    )));
+    let target_has_a = ws.read_file("race_dir/a.ino").is_ok();
+    let target_has_b = ws.read_file("race_dir/b.ino").is_ok();
+    assert!(
+        target_has_a ^ target_has_b,
+        "race_dir must contain exactly one source directory"
+    );
+    if target_has_a {
+        assert_eq!(ws.read_file("race_dir/a.ino").unwrap(), "a");
+        assert_eq!(ws.read_file("dir_b/b.ino").unwrap(), "b");
+        assert!(ws.read_file("dir_a/a.ino").is_err());
+    } else {
+        assert_eq!(ws.read_file("race_dir/b.ino").unwrap(), "b");
+        assert_eq!(ws.read_file("dir_a/a.ino").unwrap(), "a");
+        assert!(ws.read_file("dir_b/b.ino").is_err());
+    }
 
     let entries: Vec<String> = std::fs::read_dir(&tmp)
         .unwrap()

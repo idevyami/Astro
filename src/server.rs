@@ -36,6 +36,7 @@ use crate::workspace::{FileEntry, WorkspaceError, WorkspaceManager, MAX_WORKSPAC
 const MAX_SERIAL_LINE_CHARS: usize = 4096;
 const MAX_SERIAL_HEX_CHARS: usize = 4096;
 const MAX_DIAGNOSTICS_LOG_BYTES: usize = 2 * 1024 * 1024;
+static BUILD_CANCEL_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(RustEmbed)]
 #[folder = "web/dist/"]
@@ -690,6 +691,9 @@ fn build_conflict_response() -> Response {
 }
 
 async fn build_cancel_handler(State(state): State<AppState>) -> Response {
+    let _gate = BUILD_CANCEL_GATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let active = match state.build_lock.try_lock() {
         Ok(_guard) => false,
         Err(_) => true,
@@ -698,6 +702,18 @@ async fn build_cancel_handler(State(state): State<AppState>) -> Response {
         state.build_cancel.store(true, Ordering::SeqCst);
     }
     Json(serde_json::json!({ "ok": true, "cancelled": active })).into_response()
+}
+
+fn try_begin_build(state: &AppState) -> Result<tokio::sync::MutexGuard<'_, ()>, Response> {
+    let _gate = BUILD_CANCEL_GATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = match state.build_lock.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => return Err(build_conflict_response()),
+    };
+    state.build_cancel.store(false, Ordering::SeqCst);
+    Ok(guard)
 }
 
 async fn compile_handler(State(state): State<AppState>, Json(req): Json<BuildRequest>) -> Response {
@@ -714,10 +730,10 @@ async fn compile_handler(State(state): State<AppState>, Json(req): Json<BuildReq
             );
         }
     };
-    let Ok(_build_guard) = state.build_lock.try_lock() else {
-        return build_conflict_response();
+    let _build_guard = match try_begin_build(&state) {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
     };
-    state.build_cancel.store(false, Ordering::SeqCst);
     Json(compile_sketch_cancellable(&sketch_dir, fqbn, Some(state.build_cancel.as_ref())).await)
         .into_response()
 }
@@ -746,10 +762,10 @@ async fn upload_handler(
         }
     };
 
-    let Ok(_build_guard) = state.build_lock.try_lock() else {
-        return build_conflict_response();
+    let _build_guard = match try_begin_build(&state) {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
     };
-    state.build_cancel.store(false, Ordering::SeqCst);
 
     let approval_params = serde_json::json!({
         "file_path": req.file_path,
@@ -826,10 +842,10 @@ async fn libs_install_handler(
         Ok(n) => n,
         Err(e) => return build_error_response(StatusCode::BAD_REQUEST, e),
     };
-    let Ok(_build_guard) = state.build_lock.try_lock() else {
-        return build_conflict_response();
+    let _build_guard = match try_begin_build(&state) {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
     };
-    state.build_cancel.store(false, Ordering::SeqCst);
     let params = serde_json::json!({});
     if let Err(resp) = require_approval(
         &state,
@@ -853,10 +869,10 @@ async fn libs_install_custom_handler(
         Ok(pair) => pair,
         Err(e) => return build_error_response(StatusCode::BAD_REQUEST, e),
     };
-    let Ok(_build_guard) = state.build_lock.try_lock() else {
-        return build_conflict_response();
+    let _build_guard = match try_begin_build(&state) {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
     };
-    state.build_cancel.store(false, Ordering::SeqCst);
     let params = serde_json::json!({ "kind": clean_kind, "source": clean_source });
     if let Err(resp) = require_approval(
         &state,
@@ -913,10 +929,10 @@ async fn upload_ota_handler(
             );
         }
     };
-    let Ok(_build_guard) = state.build_lock.try_lock() else {
-        return build_conflict_response();
+    let _build_guard = match try_begin_build(&state) {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
     };
-    state.build_cancel.store(false, Ordering::SeqCst);
     let params = serde_json::json!({
         "file_path": req.file_path,
         "fqbn": fqbn,
@@ -959,10 +975,10 @@ async fn toolchain_install_core_handler(
         Ok(c) => c,
         Err(e) => return build_error_response(StatusCode::BAD_REQUEST, e),
     };
-    let Ok(_build_guard) = state.build_lock.try_lock() else {
-        return build_conflict_response();
+    let _build_guard = match try_begin_build(&state) {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
     };
-    state.build_cancel.store(false, Ordering::SeqCst);
     let params = serde_json::json!({});
     if let Err(resp) = require_approval(
         &state,
