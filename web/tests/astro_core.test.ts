@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createComponent, createMcuBoard, Wire } from "../src/lab_parts";
 import { auditLabCircuit, findConnectedBoardPin, generateSketchFromLab } from "../src/lab_sim";
 import { lintEmbeddedCode } from "../src/linter";
@@ -354,6 +355,44 @@ test("net_utils: escapes XSS, guards NaN formatting, computes backoff, and handl
   );
   assert.equal(okRes.ok, true);
   assert.equal(okRes.result.duration_ms, 42);
+});
+
+test("cancellation UX: responses preserve cancelled state and toolchain/library modals expose cancel controls", async () => {
+  const { parseBuildResponse, isCancelledBuildResult } = await import("../src/net_utils");
+  const makeRes = (ok: boolean, status: number, body: string) => ({
+    ok,
+    status,
+    text: async () => body,
+  });
+  const cancelled = await parseBuildResponse(
+    makeRes(
+      true,
+      200,
+      JSON.stringify({
+        success: false,
+        toolchain_found: true,
+        command: "arduino-cli core install esp32:esp32",
+        stdout: "",
+        stderr: "Operation cancelled by user.",
+        duration_ms: 12,
+        error_kind: "cancelled",
+      })
+    )
+  );
+  assert.equal(cancelled.ok, false);
+  assert.equal(cancelled.result.error_kind, "cancelled");
+  assert.equal(isCancelledBuildResult(cancelled.result), true);
+  assert.equal(isCancelledBuildResult({ error_kind: "timeout" }), false);
+
+  const main = readFileSync("src/main.ts", "utf8");
+  const lib = readFileSync("src/lib_manager.ts", "utf8");
+  const html = readFileSync("index.html", "utf8");
+  assert.ok(main.includes("btn-toolchain-cancel"));
+  assert.ok(main.includes("requestBuildCancel"));
+  assert.ok(main.includes("btn-custom-lib-cancel"));
+  assert.ok(lib.includes("btn-lib-cancel-install"));
+  assert.ok(lib.includes("onCancelBackend"));
+  assert.ok(html.includes("btn-custom-lib-cancel"));
 });
 
 test("viewport3d: parseStlGeometry and parseObjGeometry sanitize NaN and enforce limits", async () => {
@@ -2232,6 +2271,41 @@ test("Parts Studio Pro v7: Quick I2C Conflict Checker, 6-Board MCU Pinout DB & 2
   for (const id of ["ads1115", "tca9548a", "hx711", "gps-neo6m", "lora-sx1278", "ws2812b"]) {
     assert.ok(renderPartIllustration(id).includes("<svg"), `Missing custom SVG for ${id}`);
   }
+});
+
+test("board catalog: shared JSON drives pinout, library budgets, home and workbench metadata", async () => {
+  const { BOARD_CATALOG, BOARD_BY_ID } = await import("../src/board_catalog");
+  const { PINOUT_BOARDS } = await import("../src/pinout_intel");
+  const { BOARD_MEMORY_BUDGETS } = await import("../src/lib_intel");
+  const { MCU_PINOUT_DB } = await import("../src/parts_calc");
+
+  assert.equal(BOARD_CATALOG.length, 8, "canonical catalog must contain 8 boards");
+  assert.equal(new Set(BOARD_CATALOG.map((b) => b.id)).size, 8, "board ids must be unique");
+  assert.equal(new Set(BOARD_CATALOG.map((b) => b.fqbn)).size, 8, "board FQBNs must be unique");
+  assert.deepEqual(Object.keys(PINOUT_BOARDS).sort(), BOARD_CATALOG.map((b) => b.id).sort());
+  for (const board of BOARD_CATALOG) {
+    const pinout = PINOUT_BOARDS[board.id];
+    assert.ok(pinout, `missing pinout for ${board.id}`);
+    assert.equal(pinout.specs.clockMhz, board.clock_mhz, `clock mismatch for ${board.id}`);
+    assert.equal(pinout.specs.flashKb, board.flash_kb, `flash mismatch for ${board.id}`);
+    assert.equal(pinout.specs.sramKb, board.ram_kb, `RAM mismatch for ${board.id}`);
+    assert.ok(board.badge && board.tagline && board.workbench_label, `missing UI metadata for ${board.id}`);
+  }
+  for (const mcu of MCU_PINOUT_DB) {
+    assert.ok(BOARD_BY_ID[mcu.id], `MCU pinout references unknown board ${mcu.id}`);
+  }
+  for (const [arch, budget] of Object.entries(BOARD_MEMORY_BUDGETS)) {
+    const board = BOARD_CATALOG.find((b) => b.arch === arch && b.lib_label);
+    assert.ok(board, `missing library budget board for ${arch}`);
+    assert.equal(budget.arduinoFqbn, board!.fqbn, `FQBN mismatch for ${arch}`);
+    assert.equal(budget.label, board!.lib_label, `label mismatch for ${arch}`);
+    assert.equal(budget.flashKb, board!.lib_flash_kb, `flash budget mismatch for ${arch}`);
+    assert.equal(budget.ramKb, board!.lib_ram_kb, `RAM budget mismatch for ${arch}`);
+  }
+  const home = readFileSync("src/home.ts", "utf8");
+  const workbench = readFileSync("src/workbench.ts", "utf8");
+  assert.ok(home.includes("BOARD_CATALOG"));
+  assert.ok(workbench.includes("BOARD_CATALOG"));
 });
 
 test("Library Manager Pro v1: Curated 37-Library Catalog, Multi-Layer Filters, Sorting & Zero-Emoji Integrity", async () => {

@@ -16,7 +16,7 @@ import { applyAllSafeLintFixes, computeLineDiff, detectSketchLibraries, lintEmbe
 import { insertIncludeIntoCode, mapBoardIdToLibArch } from "./lib_intel";
 import { LibraryManagerWorkstation } from "./lib_manager";
 import { parseTelemetryCsv, validateCsvFileSize } from "./csv_import";
-import { computeReconnectDelayMs, escapeHtml, parseBuildResponse, safeFixed } from "./net_utils";
+import { computeReconnectDelayMs, escapeHtml, isCancelledBuildResult, parseBuildResponse, safeFixed } from "./net_utils";
 import {
   appendTokenToWsUrl,
   approvedFetch,
@@ -1043,7 +1043,7 @@ const libManager = new LibraryManagerWorkstation({
       const parsed = await parseBuildResponse(r);
       const out = parsed.result;
       buildLogEl.textContent = `${out.command ? `$ ${out.command}\n\n` : ""}${out.stdout}${out.stderr ? (out.stdout ? "\n" : "") + out.stderr : ""}`;
-      return { ok: parsed.ok, log: buildLogEl.textContent, message: parsed.message };
+      return { ok: parsed.ok, log: buildLogEl.textContent, message: parsed.message, cancelled: isCancelledBuildResult(out) };
     } catch (err) {
       return { ok: false, message: String(err) };
     }
@@ -1060,11 +1060,12 @@ const libManager = new LibraryManagerWorkstation({
       const parsed = await parseBuildResponse(r);
       const out = parsed.result;
       buildLogEl.textContent = `${out.command ? `$ ${out.command}\n\n` : ""}${out.stdout}${out.stderr ? (out.stdout ? "\n" : "") + out.stderr : ""}`;
-      return { ok: parsed.ok, log: buildLogEl.textContent, message: parsed.message };
+      return { ok: parsed.ok, log: buildLogEl.textContent, message: parsed.message, cancelled: isCancelledBuildResult(out) };
     } catch (err) {
       return { ok: false, message: String(err) };
     }
   },
+  onCancelBackend: requestBuildCancel,
   onSearchRegistryBackend: async (query) => {
     const res = await fetch(`/api/libs/search?q=${encodeURIComponent(query)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1077,10 +1078,14 @@ libManager.render();
 
 document.getElementById("form-custom-lib")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const form = e.currentTarget as HTMLFormElement;
+  const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  const cancelBtn = document.getElementById("btn-custom-lib-cancel") as HTMLButtonElement | null;
   const kind = (document.getElementById("sel-lib-kind") as HTMLSelectElement).value;
   const source = (document.getElementById("inp-lib-source") as HTMLInputElement).value.trim();
-  if (!source) return;
-  closeModal("modal-custom-lib");
+  if (!source || submitBtn?.disabled) return;
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "INSTALLING..."; }
+  if (cancelBtn) { cancelBtn.classList.remove("hidden"); cancelBtn.disabled = false; cancelBtn.textContent = "CANCEL INSTALL"; }
   showToast("Installing custom library...", "info");
   const cleanKind = kind.trim();
   const cleanSource = source.trim();
@@ -1092,12 +1097,44 @@ document.getElementById("form-custom-lib")?.addEventListener("submit", async (e)
     );
     const parsed = await parseBuildResponse(r);
     const out = parsed.result;
+    const cancelled = isCancelledBuildResult(out);
     buildLogEl.textContent = `${out.command ? `$ ${out.command}\n\n` : ""}${out.stdout}${out.stderr ? (out.stdout ? "\n" : "") + out.stderr : ""}`;
-    if (parsed.ok) { showToast("Custom library installed", "ok"); libManager.refresh(); }
-    else if (parsed.conflict) { showToast(parsed.message, "err"); setViewMode("code"); switchDock("build"); }
-    else { showToast(`Install failed: ${parsed.message}`, "err"); setViewMode("code"); switchDock("build"); }
+    if (parsed.ok) {
+      closeModal("modal-custom-lib");
+      showToast("Custom library installed", "ok");
+      libManager.refresh();
+    } else if (cancelled) {
+      showToast("Custom library install cancelled", "info");
+    } else if (parsed.conflict) {
+      closeModal("modal-custom-lib");
+      showToast(parsed.message, "err");
+      setViewMode("code");
+      switchDock("build");
+    } else {
+      closeModal("modal-custom-lib");
+      showToast(`Install failed: ${parsed.message}`, "err");
+      setViewMode("code");
+      switchDock("build");
+    }
   } catch (err) {
     showToast(`Custom library install failed: ${String(err)}`, "err");
+  } finally {
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "INSTALL LIBRARY"; }
+    if (cancelBtn) { cancelBtn.classList.add("hidden"); cancelBtn.disabled = false; cancelBtn.textContent = "CANCEL INSTALL"; }
+  }
+});
+document.getElementById("btn-custom-lib-cancel")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-custom-lib-cancel") as HTMLButtonElement | null;
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "CANCELLING...";
+  const cancelled = await requestBuildCancel();
+  if (cancelled) {
+    showToast("Cancellation requested...", "info");
+  } else {
+    btn.disabled = false;
+    btn.textContent = "CANCEL INSTALL";
+    showToast("No active library install to cancel", "err");
   }
 });
 
@@ -1184,7 +1221,7 @@ async function runBuild(endpoint: "/api/compile" | "/api/upload"): Promise<Build
     if (buildHistory.length > 15) buildHistory.length = 15;
     renderBuildHistory();
 
-    const cancelled = result.error_kind === "cancelled";
+    const cancelled = isCancelledBuildResult(result);
     const header = result.success
       ? `SUCCESS (${result.duration_ms} ms)\n`
       : cancelled
@@ -1219,20 +1256,23 @@ async function runBuild(endpoint: "/api/compile" | "/api/upload"): Promise<Build
 }
 btnVerify.addEventListener("click", () => runBuild("/api/compile"));
 btnFlash.addEventListener("click", () => runBuild("/api/upload"));
-btnBuildCancel?.addEventListener("click", async () => {
-  if (!btnBuildCancel) return;
-  btnBuildCancel.disabled = true;
+async function requestBuildCancel(): Promise<boolean> {
   try {
     const res = await fetch("/api/build/cancel", { method: "POST" });
     if (!res.ok) throw new Error(await readApiError(res));
     const data = await res.json().catch(() => ({}));
-    const cancelled = Boolean(data?.cancelled);
-    showToast(cancelled ? "Cancellation requested..." : "No active build to cancel", cancelled ? "info" : "err");
-    if (!cancelled) btnBuildCancel.disabled = false;
+    return Boolean(data?.cancelled);
   } catch (err) {
-    btnBuildCancel.disabled = false;
     showToast(`Cancel failed: ${String(err)}`, "err");
+    return false;
   }
+}
+btnBuildCancel?.addEventListener("click", async () => {
+  if (!btnBuildCancel) return;
+  btnBuildCancel.disabled = true;
+  const cancelled = await requestBuildCancel();
+  showToast(cancelled ? "Cancellation requested..." : "No active build to cancel", cancelled ? "info" : "err");
+  if (!cancelled) btnBuildCancel.disabled = false;
 });
 
 function updateBoardCard() {
@@ -2418,8 +2458,9 @@ async function openUsbDoctor(): Promise<string> {
             .map(
               (p: any) => `
           <div class="placed-card" style="margin-bottom:8px">
-            <div class="placed-head"><strong>${escapeHtml(p.port_name)}</strong><span class="skill-badge">${escapeHtml(p.chip_family)}</span><span class="mono-dim">VID:PID ${escapeHtml(p.vid_pid)}</span></div>
+            <div class="placed-head"><strong>${escapeHtml(p.port_name)}</strong><span class="skill-badge">${escapeHtml(p.chip_family)}</span><span class="skill-badge">${escapeHtml(p.flash_verdict || "unknown")}</span><span class="mono-dim">VID:PID ${escapeHtml(p.vid_pid)}</span></div>
             <div class="mono-dim">Likely Board: ${escapeHtml(p.likely_board)} · ${escapeHtml(p.driver_hint)}</div>
+            ${(p.safety_notes || []).map((note: string) => `<div class="mono-dim" style="margin-top:4px;color:${p.flash_verdict === "do_not_flash" ? "#fca5a5" : p.flash_verdict === "uncertain" ? "#fcd34d" : "#86efac"}">Safety: ${escapeHtml(note)}</div>`).join("")}
             <div class="mono-dim" style="margin-top:4px;color:#93c5fd">Boot Tip: ${escapeHtml(p.boot_sequence)}</div>
           </div>`
             )
@@ -2941,6 +2982,8 @@ document.getElementById("btn-test-crash")?.addEventListener("click", () => {
 });
 
 // === 1-CLICK TOOLCHAIN & BOARD CORE MANAGER ===
+let toolchainInstallInFlight = false;
+let toolchainInstallCoreId: string | null = null;
 async function openToolchainManager() {
   openModal("modal-toolchain");
   const body = document.getElementById("toolchain-body")!;
@@ -2961,6 +3004,9 @@ async function openToolchainManager() {
       <strong>${cliOk ? `OK: ${escapeHtml(data.arduino_cli)}` : "arduino-cli not found in PATH"}</strong>
       ${!cliOk ? `<div class="mono-dim">Install in PowerShell: <code>winget install ArduinoSA.CLI</code> then restart ASTRO.</div>` : ""}
     </div>
+    <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+      <button id="btn-toolchain-cancel" type="button" class="btn btn-ghost ${toolchainInstallInFlight ? "" : "hidden"}">CANCEL INSTALL</button>
+    </div>
     ${(data.cores || [])
       .map(
         (c: any) => `
@@ -2969,17 +3015,40 @@ async function openToolchainManager() {
           <strong>${escapeHtml(c.name)}</strong> <span class="skill-badge">${escapeHtml(c.id)}</span>
           <div class="mono-dim">${escapeHtml(c.boards)} · Version: ${escapeHtml(c.version)}</div>
         </div>
-        <button class="btn ${c.installed ? "btn-ghost" : "btn-flash"} btn-install-core" data-core="${escapeHtml(c.id)}" ${!cliOk ? "disabled" : ""}>${c.installed ? "INSTALLED" : "INSTALL CORE"}</button>
+        <button class="btn ${c.installed ? "btn-ghost" : "btn-flash"} btn-install-core" data-core="${escapeHtml(c.id)}" ${!cliOk || toolchainInstallInFlight ? "disabled" : ""}>${toolchainInstallInFlight && toolchainInstallCoreId === c.id ? "INSTALLING..." : c.installed ? "INSTALLED" : "INSTALL CORE"}</button>
       </div>`
       )
       .join("")}
   `;
+  const toolchainCancelBtn = body.querySelector<HTMLButtonElement>("#btn-toolchain-cancel");
+  toolchainCancelBtn?.addEventListener("click", async () => {
+    if (!toolchainCancelBtn || toolchainCancelBtn.disabled) return;
+    toolchainCancelBtn.disabled = true;
+    toolchainCancelBtn.textContent = "CANCELLING...";
+    const cancelled = await requestBuildCancel();
+    if (cancelled) {
+      showToast("Cancellation requested...", "info");
+    } else {
+      toolchainCancelBtn.disabled = false;
+      toolchainCancelBtn.textContent = "CANCEL INSTALL";
+      showToast("No active core install to cancel", "err");
+    }
+  });
   body.querySelectorAll<HTMLButtonElement>(".btn-install-core").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      if (toolchainInstallInFlight) return;
       const coreId = btn.dataset.core || "";
-      btn.disabled = true;
+      toolchainInstallInFlight = true;
+      toolchainInstallCoreId = coreId;
+      body.querySelectorAll<HTMLButtonElement>(".btn-install-core").forEach((b) => { b.disabled = true; });
       btn.textContent = "INSTALLING...";
+      if (toolchainCancelBtn) {
+        toolchainCancelBtn.classList.remove("hidden");
+        toolchainCancelBtn.disabled = false;
+        toolchainCancelBtn.textContent = "CANCEL INSTALL";
+      }
       showToast(`Installing ${coreId} core (may take 1–2 min)...`, "info");
+      let refreshAfter = false;
       try {
         const r = await approvedFetch(
           "/api/toolchain/install-core",
@@ -2992,19 +3061,35 @@ async function openToolchainManager() {
         );
         const parsed = await parseBuildResponse(r);
         const out = parsed.result;
+        const cancelled = isCancelledBuildResult(out);
         buildLogEl.textContent = `${out.command ? `$ ${out.command}\n\n` : ""}${out.stdout}${out.stderr ? (out.stdout ? "\n" : "") + out.stderr : ""}`;
         if (parsed.ok) {
           showToast(`Installed ${coreId} core`, "ok");
-          openToolchainManager();
+          refreshAfter = true;
+        } else if (cancelled) {
+          showToast(`Core install cancelled: ${coreId}`, "info");
+          refreshAfter = true;
         } else {
-          btn.disabled = false;
           btn.textContent = "RETRY";
           showToast(parsed.conflict ? parsed.message : `Core install failed: ${parsed.message}`, "err");
         }
       } catch (err) {
-        btn.disabled = false;
         btn.textContent = "RETRY";
         showToast(`Core install request failed: ${String(err)}`, "err");
+      } finally {
+        toolchainInstallInFlight = false;
+        toolchainInstallCoreId = null;
+        if (refreshAfter) {
+          void openToolchainManager();
+        } else {
+          body.querySelectorAll<HTMLButtonElement>(".btn-install-core").forEach((b) => { b.disabled = false; });
+          const currentCancelBtn = body.querySelector<HTMLButtonElement>("#btn-toolchain-cancel");
+          if (currentCancelBtn) {
+            currentCancelBtn.classList.add("hidden");
+            currentCancelBtn.disabled = false;
+            currentCancelBtn.textContent = "CANCEL INSTALL";
+          }
+        }
       }
     });
   });

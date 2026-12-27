@@ -37,8 +37,9 @@ export interface LibraryManagerCallbacks {
   getActiveBoardArch: () => LibArch;
   onInsertInclude: (header: string, libName: string) => void;
   onInsertExample: (exampleCode: string, libName: string) => void;
-  onInstallBackend: (name: string, version?: string) => Promise<{ ok: boolean; log?: string; message?: string }>;
-  onInstallCustomBackend: (kind: "git" | "zip", source: string) => Promise<{ ok: boolean; log?: string; message?: string }>;
+  onInstallBackend: (name: string, version?: string) => Promise<{ ok: boolean; log?: string; message?: string; cancelled?: boolean }>;
+  onInstallCustomBackend: (kind: "git" | "zip", source: string) => Promise<{ ok: boolean; log?: string; message?: string; cancelled?: boolean }>;
+  onCancelBackend?: () => Promise<boolean>;
   onSearchRegistryBackend: (
     query: string,
   ) => Promise<Array<{ name: string; author?: string; version?: string; category?: string; sentence?: string }>>;
@@ -126,6 +127,9 @@ export class LibraryManagerWorkstation {
   private manifestFormat: ManifestFormat = "platformio";
   private lockImportText = "";
   private busyNames: Set<string> = new Set();
+  private cancelRequested = false;
+  private cancelInFlight = false;
+  private lastInstallCancelled = false;
 
   constructor(cb: LibraryManagerCallbacks) {
     this.cb = cb;
@@ -184,12 +188,18 @@ export class LibraryManagerWorkstation {
 
   private async installLibrary(name: string, version?: string, source: "curated" | "registry" = "curated"): Promise<boolean> {
     const key = name.toLowerCase();
+    this.lastInstallCancelled = false;
     this.busyNames.add(key);
     this.render();
     try {
       const meta = findLibraryByName(name, this.catalog);
       const targetVer = version || meta?.latestVersion || "1.0.0";
       const res = await this.cb.onInstallBackend(meta?.name || name, version);
+      if (res.cancelled) {
+        this.lastInstallCancelled = true;
+        this.cb.showToast(`Install cancelled: ${meta?.name || name}`, "info");
+        return false;
+      }
       if (res.ok) {
         const prev = this.installedMap.get(key);
         this.installedMap.set(key, {
@@ -208,6 +218,8 @@ export class LibraryManagerWorkstation {
       }
     } finally {
       this.busyNames.delete(key);
+      this.cancelInFlight = false;
+      if (this.busyNames.size === 0) this.cancelRequested = false;
       this.render();
     }
   }
@@ -222,25 +234,40 @@ export class LibraryManagerWorkstation {
       await this.installLibrary(preview.displayName, preview.refTag, "registry");
       return;
     }
+    const key = preview.displayName.toLowerCase();
+    this.lastInstallCancelled = false;
+    this.busyNames.add(key);
+    this.render();
     this.cb.showToast(`Installing ${preview.displayName}...`, "info");
-    const res = await this.cb.onInstallCustomBackend(kind, preview.normalizedSource);
-    if (res.ok) {
-      const name = preview.repoName || preview.displayName;
-      this.installedMap.set(name.toLowerCase(), {
-        name,
-        version: preview.refTag || "0.0.0-git",
-        pinned: Boolean(preview.refTag),
-        installedAt: new Date().toISOString(),
-        source: kind,
-        customUrl: preview.normalizedSource,
-      });
-      this.persistInstalled();
-      this.customSourceInput = "";
-      this.showCustomInstall = false;
-      this.cb.showToast(`Installed custom library ${name}`, "ok");
+    try {
+      const res = await this.cb.onInstallCustomBackend(kind, preview.normalizedSource);
+      if (res.cancelled) {
+        this.lastInstallCancelled = true;
+        this.cb.showToast(`Custom install cancelled: ${preview.displayName}`, "info");
+        return;
+      }
+      if (res.ok) {
+        const name = preview.repoName || preview.displayName;
+        this.installedMap.set(name.toLowerCase(), {
+          name,
+          version: preview.refTag || "0.0.0-git",
+          pinned: Boolean(preview.refTag),
+          installedAt: new Date().toISOString(),
+          source: kind,
+          customUrl: preview.normalizedSource,
+        });
+        this.persistInstalled();
+        this.customSourceInput = "";
+        this.showCustomInstall = false;
+        this.cb.showToast(`Installed custom library ${name}`, "ok");
+      } else {
+        this.cb.showToast(`Custom install failed: ${res.message || "check build log"}`, "err");
+      }
+    } finally {
+      this.busyNames.delete(key);
+      this.cancelInFlight = false;
+      if (this.busyNames.size === 0) this.cancelRequested = false;
       this.render();
-    } else {
-      this.cb.showToast(`Custom install failed: ${res.message || "check build log"}`, "err");
     }
   }
 
@@ -351,6 +378,7 @@ export class LibraryManagerWorkstation {
             <button class="libs-tab-btn ${this.activeTab === "manifest" ? "active" : ""}" data-ltab="manifest" role="tab">MANIFEST &amp; EXPORT</button>
           </div>
           <div class="libs-arch-sync">
+            ${this.busyNames.size > 0 ? `<button id="btn-lib-cancel-install" type="button" class="btn btn-ghost btn-xs" ${this.cancelInFlight ? "disabled" : ""}>${this.cancelInFlight ? "CANCELLING..." : "CANCEL INSTALL"}</button>` : ""}
             <span class="mono-dim" style="font-size:9.5px;letter-spacing:.08em">ARCH:</span>
             <select id="sel-libs-arch" class="select-compact" title="Filter and audit libraries for target MCU architecture">
               ${(["ALL", "ESP32", "ESP32-S3", "AVR", "RP2040", "STM32", "TEENSY"] as LibArch[])
@@ -1075,6 +1103,22 @@ export class LibraryManagerWorkstation {
       });
     });
 
+    root.querySelector("#btn-lib-cancel-install")?.addEventListener("click", async () => {
+      if (this.cancelInFlight || !this.cb.onCancelBackend) return;
+      this.cancelInFlight = true;
+      this.cancelRequested = true;
+      this.render();
+      const cancelled = await this.cb.onCancelBackend();
+      if (!cancelled) {
+        this.cancelRequested = false;
+        this.cancelInFlight = false;
+        this.cb.showToast("No active library install to cancel", "err");
+        this.render();
+      } else {
+        this.cb.showToast("Cancellation requested...", "info");
+      }
+    });
+
     root.querySelector<HTMLSelectElement>("#sel-libs-arch")?.addEventListener("change", (e) => {
       this.boardArch = ((e.target as HTMLSelectElement).value as LibArch) || "ALL";
       this.cb.onBoardArchChange?.(this.boardArch);
@@ -1261,10 +1305,15 @@ export class LibraryManagerWorkstation {
           targets.push(meta);
         }
       }
+      let cancelled = false;
       for (const t of targets) {
         await this.installLibrary(t.name, t.latestVersion);
+        if (this.lastInstallCancelled) {
+          cancelled = true;
+          break;
+        }
       }
-      if (targets.length > 0) this.cb.showToast(`Updated ${targets.length} safe libraries`, "ok");
+      if (targets.length > 0) this.cb.showToast(cancelled ? "Library update cancelled" : `Updated ${targets.length} safe libraries`, cancelled ? "info" : "ok");
     });
 
     root.querySelector("#btn-cleanup-unused")?.addEventListener("click", () => {
@@ -1282,6 +1331,7 @@ export class LibraryManagerWorkstation {
     root.querySelector("#btn-install-all-missing")?.addEventListener("click", async () => {
       for (const lib of audit.missingLibraries) {
         await this.installLibrary(lib.name);
+        if (this.lastInstallCancelled) break;
       }
     });
 
@@ -1290,13 +1340,18 @@ export class LibraryManagerWorkstation {
         const bundle = ROBOTICS_BUNDLES.find((b) => b.id === btn.dataset.installBundle);
         if (!bundle) return;
         let count = 0;
+        let cancelled = false;
         for (const libName of bundle.libraries) {
           if (!this.installedMap.has(libName.toLowerCase())) {
             const ok = await this.installLibrary(libName);
             if (ok) count++;
+            if (this.lastInstallCancelled) {
+              cancelled = true;
+              break;
+            }
           }
         }
-        this.cb.showToast(count > 0 ? `Installed ${count} packages from ${bundle.name}` : `${bundle.name} already installed`, "ok");
+        this.cb.showToast(cancelled ? `Bundle install cancelled: ${bundle.name}` : count > 0 ? `Installed ${count} packages from ${bundle.name}` : `${bundle.name} already installed`, cancelled ? "info" : "ok");
       });
     });
 
@@ -1323,12 +1378,17 @@ export class LibraryManagerWorkstation {
       btn.addEventListener("click", async () => {
         const prof = this.customProfiles.find((p) => p.id === btn.dataset.applyProfile);
         if (!prof) return;
+        let cancelled = false;
         for (const libName of prof.libraries) {
           if (!this.installedMap.has(libName.toLowerCase())) {
             await this.installLibrary(libName);
+            if (this.lastInstallCancelled) {
+              cancelled = true;
+              break;
+            }
           }
         }
-        this.cb.showToast(`Applied profile "${prof.name}"`, "ok");
+        this.cb.showToast(cancelled ? `Profile apply cancelled: ${prof.name}` : `Applied profile "${prof.name}"`, cancelled ? "info" : "ok");
       });
     });
 

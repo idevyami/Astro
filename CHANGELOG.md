@@ -9,6 +9,32 @@ Production-hardening pass on top of the 1.0.0 Gold Master tree. No release has
 been published from this working tree.
 
 ### Security
+- **Process-tree lifecycle:** Added `src/process_tree.rs` with Windows Job
+  Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `TerminateJobObject`, and a
+  `taskkill /T /F` fallback) and Unix process groups (`SIGKILL`). Timeout,
+  cancellation, wait failure, and future drop now terminate descendants and
+  reap the direct child; cleanup failures are reported in the result instead of
+  being treated as success. Added deterministic tests for direct children,
+  descendants, timeout cleanup, cancellation races, already-finished children,
+  repeated cancellation, failed job termination, and recovery after cancel.
+- **Workspace containment hardening:** Re-verifies containment before/after
+  mutations, rejects workspace-root replacement, opens final files with
+  no-follow semantics, verifies Windows handle final paths, and uses
+  hard-link-then-unlink for conflict-safe file renames. Added adversarial tests
+  for symlink/junction escapes, nested links, parent/root replacement, existing
+  target conflicts, concurrent create/duplicate/rename races, and temporary-file
+  cleanup. Residual path-based TOCTOU risk is documented in `SECURITY.md`.
+- **MCP build artifact safety:** MCP compile/upload resolve sketch files through
+  `WorkspaceManager::resolve_sketch_dir`; `.astro_build` is rejected if it is a
+  symlink/reparse point or escapes the sketch directory, ELF discovery ignores
+  symlinks, and build-memory metadata is not written through symlinks. Added
+  MCP regression tests for junctioned `.astro_build` and hidden artifact paths.
+- **Device-aware USB diagnostics:** `usb_doctor` now emits structured
+  `interface_kind`, `flash_verdict` (`candidate`/`uncertain`/`do_not_flash`),
+  `safety_notes`, and report-level candidate/uncertain/do_not_flash port lists.
+  Classification uses USB VID/PID and device metadata, never a hardcoded COM
+  name; Intel AMT SOL, Bluetooth, PCI, legacy/virtual, and unknown ports are
+  marked `do_not_flash`, and `candidate` still requires user confirmation.
 - **HTTP/WebSocket authentication:** Non-loopback binds require a bearer token
   (`--auth-token` or `ASTRO_AUTH_TOKEN`, 16–256 URL-safe characters); if omitted,
   ASTRO generates a random token and prints it to stderr. Loopback binds can
@@ -98,15 +124,30 @@ been published from this working tree.
 - AI code replacement, Circuit Lab code apply, Composer replace, and the I2C
   scanner agent action now synchronize the active tab's content and dirty state,
   preventing silent loss when switching tabs before saving.
+- **Cancellation UX:** Toolchain core installs, library installs, batch
+  update/install loops, and the custom Git/ZIP library modal now expose cancel
+  controls wired to `POST /api/build/cancel`; cancelled results are surfaced as
+  info toasts and stop remaining batch work. The Build dock cancel control now
+  shares the same helper.
+- **Board metadata centralization:** Added `web/src/boards.json` as the canonical
+  board catalog. Rust `supported_boards()` deserializes it, and frontend home
+  tiles, workbench board options, and library memory budgets derive from it.
+  Added Rust and Web consistency tests against pinout metadata and board IDs.
+- **Live build output streaming:** Deferred in this pass; builds retain bounded
+  stdout/stderr capture, cancellation, and final structured results. A live
+  streaming protocol would require threading a broadcast channel through all
+  toolchain wrappers and a new WebSocket event contract.
 
 ### Testing
-- **159/159 automated tests passing** (63 Rust: 14 unit + 49 integration; 96 Web
+- **179/179 automated tests passing** (81 Rust: 25 unit + 56 integration; 98 Web
   unit tests). Added coverage for approval binding/single-use/TTL, auth and
   Host/Origin/security headers, workspace atomic writes/symlink/limits,
-  conflict-safe create/duplicate/rename, build cancellation and dropped-frame
-  accounting, unknown API/WS 404s, board-core catalog coverage, mixed serial
-  framing, MCP policy/validation, AI validators/approval flags, security client
-  helpers, and MCP catalog alignment.
+  conflict-safe create/duplicate/rename, concurrent workspace races, process-tree
+  direct/descendant/timeout/cancellation cleanup, MCP build-artifact
+  containment, device-aware USB diagnostics, build cancellation and dropped-frame
+  accounting, unknown API/WS 404s, board-core catalog coverage, shared board
+  catalog consistency, mixed serial framing, MCP policy/validation, AI
+  validators/approval flags, security client helpers, and MCP catalog alignment.
 - **Host-side compilation validation:** `arduino-cli` 1.6.1 with
   `arduino:avr` 1.8.8 compiled `bldc_pid_controller.ino` for Arduino Uno R3,
   Nano, and Mega 2560, plus `examples/arduino_cobs.ino` for Uno (all PASS).
@@ -142,16 +183,18 @@ been published from this working tree.
 
 ### Known Limitations / Not Run
 - Physical hardware validation was **NOT RUN** (no supported boards or
-  USB-serial adapters attached; only Intel AMT SOL `COM3` is present). Timed-out
-  or cancelled `arduino-cli` commands kill the direct child; grandchild compiler
-  processes may survive on some platforms. A local
+  USB-serial adapters attached; only Intel AMT SOL `COM3` is present). A local
   isolated `arduino-cli` 1.6.1 + `arduino:avr` 1.8.8 toolchain compiled the
   validation sketch for Arduino Uno R3, Nano, and Mega 2560 (PASS), but upload,
   serial, telemetry, reconnection, and physical behavior remain BLOCKED for all
   boards; ESP32/ESP32-S3/Teensy/RP2040/STM32 toolchains were not installed.
 - `cargo audit` 0.23.0 reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans, licenses, and sources OK (0 errors; duplicate-version warnings only).
-- Timeout cleanup kills the direct child process; grandchildren may survive.
-- Workspace symlink/TOCTOU protection is best-effort, not `openat2`-equivalent.
+- Process-tree cleanup terminates descendants and reaps the direct child on
+  timeout, cancellation, wait failure, and future drop; Windows fallback
+  failures are reported, and Unix process-group cleanup was not runtime-tested
+  on Linux/macOS in this environment.
+- Workspace symlink/TOCTOU protection is best-effort, not `openat2`-equivalent;
+  path-based rename/delete/link operations retain a residual check-to-use window.
 - No built-in TLS, rate limiting, persistent approvals, or OS sandbox.
 
 ## [1.0.0] - 2026-12-23

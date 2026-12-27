@@ -10,6 +10,8 @@
  *  - Manifest generators (platformio.ini, sketch.yaml, idf_component.yml, astro-libs.lock.json)
  */
 
+import { BOARD_CATALOG } from "./board_catalog";
+
 export type LibArch = "ALL" | "ESP32" | "ESP32-S3" | "AVR" | "RP2040" | "STM32" | "TEENSY";
 export type LibBus = "I2C" | "SPI" | "UART" | "CAN" | "WIFI" | "BLE" | "MOTOR" | "DISPLAY" | "PWM" | "ONEWIRE" | "NONE";
 export type LibCategory = "MOTOR" | "IMU" | "SENSOR" | "ACTUATOR" | "COMMS" | "DISPLAY" | "MATH" | "POWER" | "CORE";
@@ -91,61 +93,35 @@ export interface BoardMemoryBudget {
   arduinoFqbn: string;
 }
 
+function budgetFor(arch: Exclude<LibArch, "ALL">): BoardMemoryBudget {
+  const board = BOARD_CATALOG.find(
+    (b) =>
+      b.arch === arch &&
+      b.lib_label &&
+      b.lib_flash_kb !== undefined &&
+      b.lib_ram_kb !== undefined &&
+      b.pio_platform &&
+      b.pio_board,
+  );
+  if (!board) throw new Error(`Missing board budget metadata for ${arch}`);
+  return {
+    arch,
+    label: board.lib_label!,
+    flashKb: board.lib_flash_kb!,
+    ramKb: board.lib_ram_kb!,
+    pioPlatform: board.pio_platform!,
+    pioBoard: board.pio_board!,
+    arduinoFqbn: board.fqbn,
+  };
+}
+
 export const BOARD_MEMORY_BUDGETS: Record<Exclude<LibArch, "ALL">, BoardMemoryBudget> = {
-  ESP32: {
-    arch: "ESP32",
-    label: "ESP32 DevKit",
-    flashKb: 1310,
-    ramKb: 320,
-    pioPlatform: "espressif32",
-    pioBoard: "esp32dev",
-    arduinoFqbn: "esp32:esp32:esp32",
-  },
-  "ESP32-S3": {
-    arch: "ESP32-S3",
-    label: "ESP32-S3",
-    flashKb: 3072,
-    ramKb: 512,
-    pioPlatform: "espressif32",
-    pioBoard: "esp32-s3-devkitc-1",
-    arduinoFqbn: "esp32:esp32:esp32s3",
-  },
-  AVR: {
-    arch: "AVR",
-    label: "Arduino Uno (AVR)",
-    flashKb: 32,
-    ramKb: 2,
-    pioPlatform: "atmelavr",
-    pioBoard: "uno",
-    arduinoFqbn: "arduino:avr:uno",
-  },
-  RP2040: {
-    arch: "RP2040",
-    label: "RP2040 Pico",
-    flashKb: 2048,
-    ramKb: 264,
-    pioPlatform: "raspberrypi",
-    pioBoard: "pico",
-    arduinoFqbn: "rp2040:rp2040:rpipico",
-  },
-  STM32: {
-    arch: "STM32",
-    label: "STM32 Blue Pill",
-    flashKb: 64,
-    ramKb: 20,
-    pioPlatform: "ststm32",
-    pioBoard: "bluepill_f103c8",
-    arduinoFqbn: "STMicroelectronics:stm32:GenF1",
-  },
-  TEENSY: {
-    arch: "TEENSY",
-    label: "Teensy 4.1",
-    flashKb: 7936,
-    ramKb: 1024,
-    pioPlatform: "teensy",
-    pioBoard: "teensy41",
-    arduinoFqbn: "teensy:avr:teensy41",
-  },
+  ESP32: budgetFor("ESP32"),
+  "ESP32-S3": budgetFor("ESP32-S3"),
+  AVR: budgetFor("AVR"),
+  RP2040: budgetFor("RP2040"),
+  STM32: budgetFor("STM32"),
+  TEENSY: budgetFor("TEENSY"),
 };
 
 export function mapBoardIdToLibArch(boardIdOrFqbn: string): LibArch {

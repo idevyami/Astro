@@ -1,3 +1,4 @@
+import { BOARD_CATALOG } from "./board_catalog";
 import {
   BoardType,
   createComponent,
@@ -1074,14 +1075,9 @@ export class CircuitWorkbench {
             <div class="wb-tool-group">
               <span class="panel-title" style="padding:0 4px">${labIcon("cpu")}CIRCUIT LAB v10</span>
               <select id="wb-board-sel" class="select-compact" title="Switch Virtual Microcontroller">
-                <option value="esp32" ${this.boardType === "esp32" ? "selected" : ""}>ESP32 DevKit v1 (3.3V)</option>
-                <option value="esp32s3" ${this.boardType === "esp32s3" ? "selected" : ""}>ESP32-S3 DevKitC (3.3V)</option>
-                <option value="uno" ${this.boardType === "uno" ? "selected" : ""}>Arduino Uno R3 (5V)</option>
-                <option value="nano" ${this.boardType === "nano" ? "selected" : ""}>Arduino Nano V3 (5V)</option>
-                <option value="mega" ${this.boardType === "mega" ? "selected" : ""}>Arduino Mega 2560 (5V)</option>
-                <option value="teensy41" ${this.boardType === "teensy41" ? "selected" : ""}>Teensy 4.1 (600MHz 3.3V)</option>
-                <option value="pico" ${this.boardType === "pico" ? "selected" : ""}>Raspberry Pi Pico (RP2040 3.3V)</option>
-                <option value="stm32" ${this.boardType === "stm32" ? "selected" : ""}>STM32 Blue Pill (72MHz 3.3V)</option>
+                ${BOARD_CATALOG.map(
+                  (b) => `<option value="${b.id}" ${this.boardType === b.id ? "selected" : ""}>${b.workbench_label}</option>`,
+                ).join("")}
               </select>
               <select id="wb-preset-sel" class="select-compact" title="Load Starter Circuit Preset">
                 <option value="">Starter Circuits (18)...</option>

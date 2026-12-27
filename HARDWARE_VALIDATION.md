@@ -29,6 +29,20 @@ No physical hardware test was executed in this environment. The isolated
 repository and outside the global Arduino data directory; no global Arduino
 packages were installed.
 
+### Device Diagnostics Validation (Host-Side)
+
+- `usb_doctor` classifies ports from OS device metadata rather than a hardcoded
+  port name. On this host, `COM3` is reported as `legacy_or_virtual` with
+  `flash_verdict: do_not_flash` and a safety note; it is not selected as a flash
+  candidate.
+- Synthetic tests cover Intel AMT SOL metadata, Bluetooth, PCI/system UART,
+  unknown/legacy ports, generic USB serial devices, and recognized USB-UART
+  bridges. The same port name (`COM3`) is classified as `candidate` when backed
+  by CH340 metadata and `do_not_flash` when backed by Intel AMT SOL or unknown
+  metadata.
+- This is host-side diagnostics validation only; it does not validate flashing
+  or serial behavior on physical hardware.
+
 ## Status Legend
 
 - **PASS** — Executed on the listed hardware/toolchain with captured evidence.
@@ -93,8 +107,8 @@ supported board is attached.
 
 | Check | Status | Evidence |
 | :--- | :--- | :--- |
-| Rust unit + integration tests | SIMULATED ONLY | `cargo test --all-targets --locked`: 63 passed (14 unit + 49 integration) |
-| Web unit tests | SIMULATED ONLY | `cd web && npm test`: 96 passed |
+| Rust unit + integration tests | SIMULATED ONLY | `cargo test --all-targets --locked`: 81 passed (25 unit + 56 integration) |
+| Web unit tests | SIMULATED ONLY | `cd web && npm test`: 98 passed |
 | Built-in 1 kHz simulator | SIMULATED ONLY | `astro --demo`; `/api/status` reports `SIMULATOR (1000 Hz)` |
 | COBS + CRC-16 wire benchmark | SIMULATED ONLY | `astro --bench`: 1,000,000 packets in 0.672 s; 1,487,437 packets/sec; 73.76 MiB/sec |
 | Serial port enumeration | SIMULATED ONLY | `astro --list-ports` returned `COM3` (Intel AMT SOL, not an MCU) |

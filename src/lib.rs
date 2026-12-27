@@ -2,6 +2,7 @@ pub mod ai;
 pub mod diagnostics;
 pub mod ingest;
 pub mod mcp;
+pub mod process_tree;
 pub mod protocol;
 pub mod ring_buffer;
 pub mod security;

@@ -68,6 +68,7 @@ dependencies = [
  "axum",
  "clap",
  "futures-util",
+ "libc",
  "mime_guess",
  "open",
  "rand 0.8.8",
@@ -79,6 +80,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

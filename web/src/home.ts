@@ -1,3 +1,4 @@
+import { BOARD_CATALOG } from "./board_catalog";
 import { escapeHtml } from "./net_utils";
 
 export interface HomeHubCallbacks {
@@ -161,38 +162,13 @@ export class HomeHubView {
               <span class="mono-dim">Click to select &amp; inspect 3D PCB</span>
             </div>
             <div class="board-deck">
-              <button class="board-tile" data-fqbn="esp32:esp32:esp32">
-                <div class="board-tile-top"><strong>ESP32 DevKit v1</strong><span class="board-tag">240 MHz</span></div>
-                <div class="mono-dim">Dual-Core Xtensa · Wi-Fi/BLE · 3.3V</div>
-              </button>
-              <button class="board-tile" data-fqbn="esp32:esp32:esp32s3">
-                <div class="board-tile-top"><strong>ESP32-S3 DevKitC</strong><span class="board-tag">AI SIMD</span></div>
-                <div class="mono-dim">Dual USB-C · 8MB Flash · PSRAM</div>
-              </button>
-              <button class="board-tile" data-fqbn="teensy:avr:teensy41">
-                <div class="board-tile-top"><strong>Teensy 4.1</strong><span class="board-tag">600 MHz</span></div>
-                <div class="mono-dim">ARM Cortex-M7 · 3x CAN-FD · microSD</div>
-              </button>
-              <button class="board-tile" data-fqbn="rp2040:rp2040:rpipico">
-                <div class="board-tile-top"><strong>Raspberry Pi Pico</strong><span class="board-tag">RP2040</span></div>
-                <div class="mono-dim">133 MHz Dual M0+ · 8x PIO · 3.3V</div>
-              </button>
-              <button class="board-tile" data-fqbn="STMicroelectronics:stm32:GenF1">
-                <div class="board-tile-top"><strong>STM32 Blue Pill</strong><span class="board-tag">72 MHz</span></div>
-                <div class="mono-dim">ARM Cortex-M3 · Native CAN + USB</div>
-              </button>
-              <button class="board-tile" data-fqbn="arduino:avr:uno">
-                <div class="board-tile-top"><strong>Arduino Uno R3</strong><span class="board-tag">5V AVR</span></div>
-                <div class="mono-dim">ATmega328P · Classic Prototyping</div>
-              </button>
-              <button class="board-tile" data-fqbn="arduino:avr:nano">
-                <div class="board-tile-top"><strong>Arduino Nano V3</strong><span class="board-tag">COMPACT</span></div>
-                <div class="mono-dim">ATmega328P TQFP · 8x ADC · Breadboard</div>
-              </button>
-              <button class="board-tile" data-fqbn="arduino:avr:mega">
-                <div class="board-tile-top"><strong>Arduino Mega 2560</strong><span class="board-tag">54 I/O</span></div>
-                <div class="mono-dim">ATmega2560 · 4x UART · 15x PWM</div>
-              </button>
+              ${BOARD_CATALOG.map(
+                (b) => `
+              <button class="board-tile" data-fqbn="${escapeHtml(b.fqbn)}">
+                <div class="board-tile-top"><strong>${escapeHtml(b.name)}</strong><span class="board-tag">${escapeHtml(b.badge)}</span></div>
+                <div class="mono-dim">${escapeHtml(b.tagline)}</div>
+              </button>`
+              ).join("")}
             </div>
           </div>
 

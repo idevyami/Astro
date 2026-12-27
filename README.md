@@ -1,6 +1,6 @@
 # ASTRO — Robotics Embedded IDE & Telemetry Studio
 
-**Version:** `1.0.0` | **License:** MIT | **Tests:** 159/159 Passing (63 Rust + 96 Web) | **Artifact:** Single Rust Binary (~9.6 MiB / 10.05 MB)
+**Version:** `1.0.0` | **License:** MIT | **Tests:** 179/179 Passing (81 Rust + 98 Web) | **Artifact:** Single Rust Binary (~9.7 MiB / 10.16 MB)
 
 ASTRO is an open-source, robotics-first Embedded IDE, 72-part Circuit Lab, 1 kHz Telemetry Oscilloscope, 3D PCB Pinout Explorer, and Autonomous AI Copilot for **ESP32, ESP32-S3, Teensy 4.1, RP2040 Pico, STM32 Blue Pill, and Arduino (Uno/Nano/Mega)** — packaged into a single, zero-dependency Rust executable.
 
@@ -12,7 +12,7 @@ It replaces fragmented embedded workflows (Arduino IDE, external serial plotters
 
 | Capability | ASTRO v1.0.0 | Arduino IDE 2 | PlatformIO | Wokwi |
 | :--- | :--- | :--- | :--- | :--- |
-| Single Lightweight Binary | Yes (~9.6 MiB Rust) | Electron (~500 MB) | VS Code + Python | Cloud Web App |
+| Single Lightweight Binary | Yes (~9.7 MiB Rust) | Electron (~500 MB) | VS Code + Python | Cloud Web App |
 | 1 kHz Oscilloscope, FFT & 3D IMU Rigs | Built-in (60 FPS) | Basic Plotter | External Plugin | No |
 | Interactive Circuit Lab + FLIR + V-MAP | 72 Parts, Local | No | No | Cloud-only |
 | Pre-Compile Embedded Safety Linter | FreeRTOS/WDT/ESP32 v3 | No | Manual Clang-Tidy | No |
@@ -48,7 +48,8 @@ flowchart LR
 - **Serial Monitor Pro v2:** ANSI SGR log coloring, Freeze/Scroll lock, dual HEX dump, ms timestamps, HEX TX sender, auto-detecting KV/CSV Plotter, Sketch Baud Mismatch detector, and live **ESP32 Panic Banner** with `addr2line` backtrace decoding.
 - **Bitwise & Register Lab** (Hex/Bin/Dec/Bit-Shifts) and **ESP32 Partition Table Fit Analyzer**.
 - **Conflict-safe workspace operations:** Rename, duplicate, and create-only file writes reject existing targets with HTTP 409 instead of overwriting them. Builds, flashes, OTA, and installs can be cancelled from the Build dock or `POST /api/build/cancel`.
-- **Toolchain Manager:** Covers ESP32, Arduino AVR, Teensy, RP2040 Pico, and STM32 cores with automatic board-manager URLs; custom Git/ZIP library installs are enabled only for the approved install command.
+- **Toolchain Manager:** Covers ESP32, Arduino AVR, Teensy, RP2040 Pico, and STM32 cores with automatic board-manager URLs; custom Git/ZIP library installs are enabled only for the approved install command. Core/library installs and custom library installs expose cancel controls wired to `POST /api/build/cancel`.
+- **USB & Flash Doctor:** Classifies ports from device metadata (USB VID/PID, Bluetooth, PCI, legacy/virtual, Intel AMT SOL) and emits `candidate` / `uncertain` / `do_not_flash` verdicts; a candidate still requires board/FQBN confirmation.
 
 ### 3. Scope & Split Pro (`SCOPE` & `SPLIT`)
 - 60 FPS HiDPI 1 kHz WebSocket Oscilloscope with RMS/Peak-to-Peak channel statistics, Math Channel (`ERR`, `d/dt`, `ABS`), A/B measurement cursors, and Run-to-Run CSV Diff Overlay.
@@ -151,8 +152,8 @@ ASTRO is local-first by default, with defense-in-depth controls for shared or re
 - **Authentication for remote access:** Binding to a non-loopback address requires a bearer token. Provide one with `--auth-token` or `ASTRO_AUTH_TOKEN` (16–256 URL-safe characters), or let ASTRO generate one and print it to stderr at startup. Clients send `Authorization: Bearer <token>` or `X-Astro-Token`; browser WebSocket bootstrap uses `?token=` and the frontend stores the token in `sessionStorage` and strips it from the URL.
 - **CSRF and browser hardening:** Mutating HTTP requests and WebSocket upgrades reject cross-origin `Origin` headers and cross-site `Sec-Fetch-Site` values. API responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
 - **Single-use approval grants:** Mutating operations (file writes/create-only writes/deletes/renames/duplicates, uploads, OTA, library/core installs, serial/UDP connects, serial sends) require an approval grant bound to the exact operation, target, and canonical parameters. Grants expire after 120 seconds, are single-use, and are capped at 256 pending entries. The local UI requests grants transparently; remote clients request them via `POST /api/approvals` and send `X-Astro-Approval`.
-- **MCP least privilege:** The stdio MCP server denies `write_sketch` and `upload_sketch` unless launched with `--mcp-allow-write` / `--mcp-allow-upload`. Writes are restricted to firmware source extensions and 2 MiB; requests are capped at 4 MiB; tool arguments and paths are validated.
-- **Workspace and toolchain bounds:** Workspace paths reject traversal, absolute paths, hidden components, Windows reserved names, and symlink/reparse-point escapes; reads/writes are capped at 2 MiB and writes are atomic. `arduino-cli` invocations use bounded stdout/stderr capture (2 MiB), timeouts, and kill-and-wait cleanup.
+- **MCP least privilege:** The stdio MCP server denies `write_sketch` and `upload_sketch` unless launched with `--mcp-allow-write` / `--mcp-allow-upload`. Writes are restricted to firmware source extensions and 2 MiB; requests are capped at 4 MiB; tool arguments and paths are validated. MCP compile/upload reject symlink/reparse-point `.astro_build` directories and keep build artifacts hidden from source read/write tools.
+- **Workspace and toolchain bounds:** Workspace paths reject traversal, absolute paths, hidden components, Windows reserved names, and symlink/reparse-point escapes; containment is re-verified before/after mutations, final reads use no-follow opens, and Windows handle paths are checked. Reads/writes are capped at 2 MiB and writes are atomic. `arduino-cli` invocations use bounded stdout/stderr capture (2 MiB), timeouts, and process-tree cleanup (Windows Job Objects with `taskkill` fallback; Unix process groups).
 - **No built-in TLS:** For untrusted networks, terminate TLS at a reverse proxy and keep the bearer token out of shared logs and browser history.
 
 See [SECURITY.md](SECURITY.md) for the full threat model, limitations, and vulnerability reporting process, and [DEPLOYMENT_SECURITY.md](DEPLOYMENT_SECURITY.md) for TLS, rate-limiting, and persistent-approval recommendations.
@@ -161,11 +162,12 @@ See [SECURITY.md](SECURITY.md) for the full threat model, limitations, and vulne
 
 ## Validation Status & Known Limitations
 
-- **Automated tests:** 159/159 passing (63 Rust: 14 unit + 49 integration; 96 Web unit tests), `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `npm run build`, and `cargo build --release --locked` all pass in the validation environment.
+- **Automated tests:** 179/179 passing (81 Rust: 25 unit + 56 integration; 98 Web unit tests), `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `npm run build`, and `cargo build --release --locked` all pass in the validation environment.
 - **Hardware validation:** **BLOCKED for physical tests** — no supported physical board or USB-serial adapter was detected (the only serial port, `COM3`, is Intel AMT SOL). A local isolated `arduino-cli` 1.6.1 + `arduino:avr` 1.8.8 toolchain compiled the validation sketch for Arduino Uno R3, Nano, and Mega 2560 (PASS), but upload, serial, telemetry, reconnection, and physical behavior remain BLOCKED; ESP32/ESP32-S3/Teensy/RP2040/STM32 toolchains were not installed. See [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) for the board matrix, exact commands, and required procedure.
 - **Dependency audit:** `cargo audit` (0.23.0, 1,691 advisories) reports 0 vulnerabilities and 0 warnings across 223 Rust dependencies; yanked `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were updated to non-yanked versions. `npm audit` reports 0 vulnerabilities across 92 web dependencies. `cargo deny` 0.22.3 with `deny.toml` reports advisories, bans, licenses, and sources OK (0 errors; duplicate-version warnings only).
-- **Process cleanup:** Timed-out or cancelled `arduino-cli` commands kill and wait on the direct child process; grandchild processes may survive on some platforms.
-- **Workspace TOCTOU:** Symlink/reparse-point rejection and canonical containment are best-effort and do not provide `openat2`/capability-based race-free guarantees.
+- **Process cleanup:** Timed-out or cancelled `arduino-cli` commands terminate the process tree (Windows Job Objects with `taskkill /T /F` fallback; Unix process groups) and reap the direct child. Windows fallback failures are reported; Unix process-group cleanup was not runtime-tested on Linux/macOS in this environment.
+- **Workspace TOCTOU:** Symlink/reparse-point rejection, canonical containment, no-follow final opens, and Windows handle-path verification are implemented, but path-based rename/delete/link operations retain a residual check-to-use window against a concurrent local attacker; this is not an `openat2`/capability sandbox.
+- **Live build output streaming:** Not implemented in this pass; builds return bounded stdout/stderr in the final structured result, with cancellation available while running.
 - **Approval state:** Grants are held in memory only and are lost on restart; there is no rate limiting or built-in TLS.
 - **Release checklist:** See [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the current PASS/FAIL/BLOCKED/NOT TESTED status.
 
@@ -185,7 +187,7 @@ ASTRO ingests live telemetry over **USB Serial** or **UDP** in three formats:
 ```text
 astro/
 ├── src/                  # Rust backend (axum server, serial/UDP ingest, simulator, MCP, toolchain, diagnostics, security)
-├── tests/                # Rust integration test suite (49 tests; plus 14 unit tests in src/)
+├── tests/                # Rust integration test suite (56 tests; plus 25 unit tests in src/)
 ├── sketches/             # Starter robotics sketches (BLDC PID, ESP32 3D IMU, Diff-Drive)
 ├── examples/             # COBS Arduino firmware & Python UDP telemetry sender
 ├── HARDWARE_VALIDATION.md
@@ -198,7 +200,7 @@ astro/
     │   ├── security_client.ts # Token, approval, and API error helpers
     │   ├── *.ts          # Interactive workstation views & 3D renderers
     │   └── *.css         # Obsidian Glass design system
-    └── tests/            # 96 Node unit tests covering all pure engines & parsers
+    └── tests/            # 98 Node unit tests covering all pure engines & parsers
 ```
 
 ---

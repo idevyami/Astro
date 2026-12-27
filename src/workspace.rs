@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -163,10 +163,35 @@ impl WorkspaceManager {
         }
 
         let full = self.root.join(&normalized);
+        self.verify_path_contained(&full, rel, true)?;
+        Ok(full)
+    }
 
-        // Reject symlinks / reparse points anywhere along the existing prefix of the path.
+    /// Re-checks every existing component for symlink/reparse points and verifies that
+    /// the canonical target (or nearest existing ancestor when `allow_missing` is true)
+    /// remains inside the canonical workspace root.
+    fn verify_path_contained(
+        &self,
+        full: &Path,
+        rel: &str,
+        allow_missing: bool,
+    ) -> Result<(), WorkspaceError> {
+        let canon_root = fs::canonicalize(&self.root).map_err(|e| map_io_error(rel, e))?;
+        if !same_path(&canon_root, &self.canonical_root) {
+            return Err(WorkspaceError::InvalidPath(
+                "workspace root changed or is not accessible",
+            ));
+        }
+        let relative = full
+            .strip_prefix(&self.root)
+            .map_err(|_| WorkspaceError::InvalidPath("path escapes workspace root"))?;
         let mut probe = self.root.clone();
-        for comp in normalized.components() {
+        let mut missing = false;
+        for comp in relative.components() {
+            match comp {
+                Component::Normal(_) => {}
+                _ => return Err(WorkspaceError::InvalidPath("invalid path component")),
+            }
             probe.push(comp);
             match fs::symlink_metadata(&probe) {
                 Ok(meta) => {
@@ -176,14 +201,21 @@ impl WorkspaceManager {
                         ));
                     }
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
-                Err(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    missing = true;
+                    break;
+                }
+                Err(err) => return Err(map_io_error(rel, err)),
             }
         }
-
-        // Defense in depth: canonicalize the nearest existing ancestor and verify containment.
-        if let Ok(canon_root) = fs::canonicalize(&self.root) {
-            let mut ancestor = full.as_path();
+        if missing {
+            if !allow_missing {
+                return Err(WorkspaceError::NotFound(format!(
+                    "Path '{}' does not exist",
+                    rel
+                )));
+            }
+            let mut ancestor = full;
             while !ancestor.exists() {
                 let Some(parent) = ancestor.parent() else {
                     break;
@@ -191,15 +223,68 @@ impl WorkspaceManager {
                 ancestor = parent;
             }
             if ancestor.exists() {
-                if let Ok(canon_ancestor) = fs::canonicalize(ancestor) {
-                    if !canon_ancestor.starts_with(&canon_root) {
-                        return Err(WorkspaceError::InvalidPath("path escapes workspace root"));
-                    }
+                let canon_ancestor =
+                    fs::canonicalize(ancestor).map_err(|e| map_io_error(rel, e))?;
+                if !is_within_root(&canon_ancestor, &canon_root) {
+                    return Err(WorkspaceError::InvalidPath("path escapes workspace root"));
                 }
             }
+        } else {
+            let canon_full = fs::canonicalize(full).map_err(|e| map_io_error(rel, e))?;
+            if !is_within_root(&canon_full, &canon_root) {
+                return Err(WorkspaceError::InvalidPath("path escapes workspace root"));
+            }
         }
+        Ok(())
+    }
 
-        Ok(full)
+    fn verify_open_file_contained(
+        &self,
+        file: &fs::File,
+        full: &Path,
+        rel: &str,
+    ) -> Result<(), WorkspaceError> {
+        #[cfg(windows)]
+        {
+            let _ = full;
+            let final_path = final_path_by_handle(file).map_err(|e| map_io_error(rel, e))?;
+            let canon_root = fs::canonicalize(&self.root).map_err(|e| map_io_error(rel, e))?;
+            if !same_path(&canon_root, &self.canonical_root)
+                || !is_within_root(&final_path, &canon_root)
+            {
+                return Err(WorkspaceError::InvalidPath("path escapes workspace root"));
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = file;
+            self.verify_path_contained(full, rel, false)
+        }
+    }
+
+    /// Resolves a sketch file and returns its containing directory after verifying that
+    /// the file is a regular, non-symlink file and the directory remains contained.
+    pub fn resolve_sketch_dir(&self, file_path: &str) -> Result<PathBuf, WorkspaceError> {
+        let full = self.resolve_safe(file_path)?;
+        self.verify_path_contained(&full, file_path, false)?;
+        let meta = fs::symlink_metadata(&full).map_err(|e| map_io_error(file_path, e))?;
+        if is_symlink_or_reparse(&meta) {
+            return Err(WorkspaceError::InvalidPath(
+                "symlinks are not allowed in workspace paths",
+            ));
+        }
+        if !meta.is_file() {
+            return Err(WorkspaceError::InvalidPath(
+                "sketch path must be a regular file",
+            ));
+        }
+        let dir = full
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.root.clone());
+        self.verify_path_contained(&dir, file_path, false)?;
+        Ok(dir)
     }
 
     pub fn list_files(&self) -> Vec<FileEntry> {
@@ -225,7 +310,7 @@ impl WorkspaceManager {
             if name.starts_with('.') || name == "target" || name == "node_modules" {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
             if is_symlink_or_reparse(&meta) {
@@ -254,7 +339,28 @@ impl WorkspaceManager {
 
     pub fn read_file(&self, rel: &str) -> Result<String, WorkspaceError> {
         let full = self.resolve_safe(rel)?;
-        let meta = fs::metadata(&full).map_err(|e| map_io_error(rel, e))?;
+        self.verify_path_contained(&full, rel, true)?;
+        if let Ok(meta) = fs::symlink_metadata(&full) {
+            if is_symlink_or_reparse(&meta) {
+                return Err(WorkspaceError::InvalidPath(
+                    "symlinks are not allowed in workspace paths",
+                ));
+            }
+            if meta.is_dir() {
+                return Err(WorkspaceError::IsDirectory(format!(
+                    "Cannot read directory '{}' as a file",
+                    rel
+                )));
+            }
+        }
+        let mut file = open_read_no_follow(&full).map_err(|e| map_io_error(rel, e))?;
+        self.verify_open_file_contained(&file, &full, rel)?;
+        let meta = file.metadata().map_err(|e| map_io_error(rel, e))?;
+        if is_symlink_or_reparse(&meta) {
+            return Err(WorkspaceError::InvalidPath(
+                "symlinks are not allowed in workspace paths",
+            ));
+        }
         if meta.is_dir() {
             return Err(WorkspaceError::IsDirectory(format!(
                 "Cannot read directory '{}' as a file",
@@ -267,26 +373,38 @@ impl WorkspaceManager {
                 rel, MAX_WORKSPACE_FILE_BYTES
             )));
         }
-        fs::read_to_string(&full).map_err(|e| map_io_error(rel, e))
+        let mut content = String::new();
+        file.read_to_string(&mut content)
+            .map_err(|e| map_io_error(rel, e))?;
+        self.verify_path_contained(&full, rel, false)?;
+        Ok(content)
     }
 
     fn prepare_parent(&self, full: &Path, rel: &str) -> Result<PathBuf, WorkspaceError> {
         let Some(parent) = full.parent() else {
             return Err(WorkspaceError::InvalidPath("invalid target path"));
         };
-        if parent.is_file() {
-            return Err(WorkspaceError::InvalidPath(
-                "parent path is a file, not a directory",
-            ));
-        }
-        fs::create_dir_all(parent).map_err(|e| map_io_error(rel, e))?;
-
-        // Re-verify the parent directory is still inside the workspace after creation.
-        if let Ok(canon_parent) = fs::canonicalize(parent) {
-            if !canon_parent.starts_with(&self.canonical_root) {
-                return Err(WorkspaceError::InvalidPath("path escapes workspace root"));
+        if parent != self.root {
+            match fs::symlink_metadata(parent) {
+                Ok(meta) => {
+                    if is_symlink_or_reparse(&meta) {
+                        return Err(WorkspaceError::InvalidPath(
+                            "symlinks are not allowed in workspace paths",
+                        ));
+                    }
+                    if !meta.is_dir() {
+                        return Err(WorkspaceError::InvalidPath(
+                            "parent path is a file, not a directory",
+                        ));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(map_io_error(rel, err)),
             }
         }
+        self.verify_path_contained(parent, rel, true)?;
+        fs::create_dir_all(parent).map_err(|e| map_io_error(rel, e))?;
+        self.verify_path_contained(parent, rel, false)?;
         Ok(parent.to_path_buf())
     }
 
@@ -302,6 +420,7 @@ impl WorkspaceManager {
     }
 
     fn write_temp_file(
+        &self,
         parent: &Path,
         file_name: &str,
         content: &str,
@@ -324,6 +443,11 @@ impl WorkspaceManager {
                 }
                 Err(e) => return Err(map_io_error(rel, e)),
             };
+            if let Err(err) = self.verify_open_file_contained(&file, &tmp_path, rel) {
+                drop(file);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err);
+            }
 
             let write_result = file
                 .write_all(content.as_bytes())
@@ -352,6 +476,7 @@ impl WorkspaceManager {
             )));
         }
         let full = self.resolve_safe(rel)?;
+        self.verify_path_contained(&full, rel, true)?;
         if full.is_dir() {
             return Err(WorkspaceError::IsDirectory(format!(
                 "Cannot overwrite directory '{}' with a file",
@@ -363,10 +488,13 @@ impl WorkspaceManager {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or(WorkspaceError::InvalidPath("invalid target file name"))?;
-        let tmp_path = Self::write_temp_file(&parent, file_name, content, rel)?;
+        let tmp_path = self.write_temp_file(&parent, file_name, content, rel)?;
+        self.verify_path_contained(&parent, rel, false)?;
+        self.verify_path_contained(&full, rel, true)?;
         match fs::rename(&tmp_path, &full) {
             Ok(()) => {
                 sync_parent_dir(&parent);
+                self.verify_path_contained(&full, rel, false)?;
                 Ok(())
             }
             Err(e) => {
@@ -385,6 +513,7 @@ impl WorkspaceManager {
             )));
         }
         let full = self.resolve_safe(rel)?;
+        self.verify_path_contained(&full, rel, true)?;
         if full.is_dir() {
             return Err(WorkspaceError::IsDirectory(format!(
                 "Cannot create file at directory '{}'",
@@ -397,12 +526,15 @@ impl WorkspaceManager {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or(WorkspaceError::InvalidPath("invalid target file name"))?;
-        let tmp_path = Self::write_temp_file(&parent, file_name, content, rel)?;
+        let tmp_path = self.write_temp_file(&parent, file_name, content, rel)?;
+        self.verify_path_contained(&parent, rel, false)?;
+        self.verify_path_contained(&full, rel, true)?;
 
         match fs::hard_link(&tmp_path, &full) {
             Ok(()) => {
                 let _ = fs::remove_file(&tmp_path);
                 sync_parent_dir(&parent);
+                self.verify_path_contained(&full, rel, false)?;
                 Ok(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -428,6 +560,11 @@ impl WorkspaceManager {
                     }
                     Err(e) => return Err(map_io_error(rel, e)),
                 };
+                if let Err(err) = self.verify_open_file_contained(&file, &full, rel) {
+                    drop(file);
+                    let _ = fs::remove_file(&full);
+                    return Err(err);
+                }
                 let write_result = file
                     .write_all(content.as_bytes())
                     .and_then(|_| file.sync_all());
@@ -437,6 +574,7 @@ impl WorkspaceManager {
                     return Err(map_io_error(rel, e));
                 }
                 sync_parent_dir(&parent);
+                self.verify_path_contained(&full, rel, false)?;
                 Ok(())
             }
         }
@@ -444,35 +582,7 @@ impl WorkspaceManager {
 
     /// Copies a workspace file to a new path without overwriting an existing target.
     pub fn duplicate_file(&self, from: &str, to: &str) -> Result<(), WorkspaceError> {
-        let from_full = self.resolve_safe(from)?;
-        let meta = match fs::symlink_metadata(&from_full) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(WorkspaceError::NotFound(format!(
-                    "Path '{}' does not exist",
-                    from
-                )));
-            }
-            Err(e) => return Err(map_io_error(from, e)),
-        };
-        if is_symlink_or_reparse(&meta) {
-            return Err(WorkspaceError::InvalidPath(
-                "symlinks are not allowed in workspace paths",
-            ));
-        }
-        if meta.is_dir() {
-            return Err(WorkspaceError::IsDirectory(format!(
-                "Cannot duplicate directory '{}' as a file",
-                from
-            )));
-        }
-        if meta.len() > MAX_WORKSPACE_FILE_BYTES as u64 {
-            return Err(WorkspaceError::TooLarge(format!(
-                "File '{}' exceeds the {} byte read limit",
-                from, MAX_WORKSPACE_FILE_BYTES
-            )));
-        }
-        let content = fs::read_to_string(&from_full).map_err(|e| map_io_error(from, e))?;
+        let content = self.read_file(from)?;
         self.write_file_new(to, &content)
     }
 
@@ -480,6 +590,8 @@ impl WorkspaceManager {
     pub fn rename_file(&self, from: &str, to: &str) -> Result<(), WorkspaceError> {
         let from_full = self.resolve_safe(from)?;
         let to_full = self.resolve_safe(to)?;
+        self.verify_path_contained(&from_full, from, false)?;
+        self.verify_path_contained(&to_full, to, true)?;
         let meta = match fs::symlink_metadata(&from_full) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -505,25 +617,84 @@ impl WorkspaceManager {
         }
         self.ensure_absent(&to_full, to)?;
         let to_parent = self.prepare_parent(&to_full, to)?;
+        self.verify_path_contained(&from_full, from, false)?;
+        self.verify_path_contained(&to_parent, to, false)?;
+        self.verify_path_contained(&to_full, to, true)?;
+        if !meta.is_dir() {
+            match fs::hard_link(&from_full, &to_full) {
+                Ok(()) => {
+                    if let Err(e) = fs::remove_file(&from_full) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            let _ = fs::remove_file(&to_full);
+                            return Err(map_io_error(from, e));
+                        }
+                    }
+                    sync_parent_dir(&to_parent);
+                    if let Some(from_parent) = from_full.parent() {
+                        sync_parent_dir(from_parent);
+                    }
+                    self.verify_path_contained(&to_full, to, false)?;
+                    self.verify_path_contained(&from_full, from, true)?;
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(WorkspaceError::AlreadyExists(format!(
+                        "Path '{}' already exists",
+                        to
+                    )));
+                }
+                Err(_) => {
+                    if fs::symlink_metadata(&to_full).is_ok() {
+                        return Err(WorkspaceError::AlreadyExists(format!(
+                            "Path '{}' already exists",
+                            to
+                        )));
+                    }
+                    if fs::symlink_metadata(&from_full).is_err() {
+                        return Err(WorkspaceError::NotFound(format!(
+                            "Path '{}' does not exist",
+                            from
+                        )));
+                    }
+                }
+            }
+        }
         match fs::rename(&from_full, &to_full) {
             Ok(()) => {
                 sync_parent_dir(&to_parent);
                 if let Some(from_parent) = from_full.parent() {
                     sync_parent_dir(from_parent);
                 }
+                self.verify_path_contained(&to_full, to, false)?;
+                self.verify_path_contained(&from_full, from, true)?;
                 Ok(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(
                 WorkspaceError::AlreadyExists(format!("Path '{}' already exists", to)),
             ),
-            Err(e) => Err(map_io_error(to, e)),
+            Err(e) => {
+                if fs::symlink_metadata(&to_full).is_ok() {
+                    Err(WorkspaceError::AlreadyExists(format!(
+                        "Path '{}' already exists",
+                        to
+                    )))
+                } else if fs::symlink_metadata(&from_full).is_err() {
+                    Err(WorkspaceError::NotFound(format!(
+                        "Path '{}' does not exist",
+                        from
+                    )))
+                } else {
+                    Err(map_io_error(to, e))
+                }
+            }
         }
     }
 
     pub fn delete_file(&self, rel: &str) -> Result<(), WorkspaceError> {
         let full = self.resolve_safe(rel)?;
+        self.verify_path_contained(&full, rel, false)?;
         if let Ok(canon_full) = fs::canonicalize(&full) {
-            if canon_full == self.canonical_root {
+            if same_path(&canon_full, &self.canonical_root) {
                 return Err(WorkspaceError::InvalidPath("Cannot delete workspace root"));
             }
         }
@@ -543,10 +714,14 @@ impl WorkspaceManager {
             ));
         }
         if meta.is_dir() {
-            fs::remove_dir_all(&full).map_err(|e| map_io_error(rel, e))
+            fs::remove_dir_all(&full).map_err(|e| map_io_error(rel, e))?;
         } else {
-            fs::remove_file(&full).map_err(|e| map_io_error(rel, e))
+            fs::remove_file(&full).map_err(|e| map_io_error(rel, e))?;
         }
+        if let Some(parent) = full.parent() {
+            self.verify_path_contained(parent, rel, false)?;
+        }
+        Ok(())
     }
 
     fn seed_starter_sketches_if_empty(&self) {
@@ -578,7 +753,7 @@ fn map_io_error(rel: &str, err: std::io::Error) -> WorkspaceError {
     }
 }
 
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     let is_symlink = meta.file_type().is_symlink();
     #[cfg(windows)]
     {
@@ -590,6 +765,100 @@ fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     {
         is_symlink
     }
+}
+
+fn open_read_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    opts.open(path)
+}
+
+#[cfg(windows)]
+fn final_path_by_handle(file: &fs::File) -> std::io::Result<PathBuf> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, VOLUME_NAME_DOS,
+    };
+
+    let handle = file.as_raw_handle();
+    let mut buf = vec![0u16; 1024];
+    loop {
+        // SAFETY:
+        // Operation: `GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len(), flags)`.
+        // Contract: `hFile` must be a valid file handle; `lpszFilePath`
+        // must be writable for `cchFilePath` UTF-16 code units when non-null;
+        // the function writes at most `cchFilePath` code units and returns the
+        // required length (including a terminating NUL when it fits).
+        // Evidence: `handle` is obtained from `file.as_raw_handle()`, where
+        // `file` is a live `std::fs::File` borrowed for this call, so the
+        // handle is valid and not closed. `buf` is a live, properly aligned
+        // `Vec<u16>` with `buf.len()` writable elements; `as_mut_ptr()` points
+        // to that allocation and no Rust reference aliases it during the FFI
+        // call. `FILE_NAME_NORMALIZED | VOLUME_NAME_DOS` are valid flags.
+        // Postcondition: on success the returned length is the number of UTF-16
+        // code units written (excluding NUL) when it is less than `buf.len()`;
+        // otherwise the buffer is grown and the call is retried. On zero, the
+        // last OS error is returned.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        };
+        if len == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let len = len as usize;
+        if len < buf.len() {
+            return Ok(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+        }
+        buf.resize(len + 1, 0);
+    }
+}
+
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        normalize_windows_path(a) == normalize_windows_path(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+pub(crate) fn is_within_root(candidate: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let candidate = normalize_windows_path(candidate);
+        let root = normalize_windows_path(root);
+        candidate == root || candidate.starts_with(&format!("{}\\", root))
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.starts_with(root)
+    }
+}
+
+#[cfg(windows)]
+fn normalize_windows_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 fn sync_parent_dir(parent: &Path) {

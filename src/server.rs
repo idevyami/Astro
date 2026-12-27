@@ -705,11 +705,8 @@ async fn compile_handler(State(state): State<AppState>, Json(req): Json<BuildReq
         Ok(f) => f,
         Err(e) => return build_error_response(StatusCode::BAD_REQUEST, e),
     };
-    let sketch_dir = match state.workspace.resolve_safe(&req.file_path) {
-        Ok(full) => full
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| state.workspace.root().to_path_buf()),
+    let sketch_dir = match state.workspace.resolve_sketch_dir(&req.file_path) {
+        Ok(dir) => dir,
         Err(e) => {
             return build_error_response(
                 StatusCode::BAD_REQUEST,
@@ -739,11 +736,8 @@ async fn upload_handler(
         Err(e) => return build_error_response(StatusCode::BAD_REQUEST, e),
     };
 
-    let sketch_dir = match state.workspace.resolve_safe(&req.file_path) {
-        Ok(full) => full
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| state.workspace.root().to_path_buf()),
+    let sketch_dir = match state.workspace.resolve_sketch_dir(&req.file_path) {
+        Ok(dir) => dir,
         Err(e) => {
             return build_error_response(
                 StatusCode::BAD_REQUEST,
@@ -910,11 +904,8 @@ async fn upload_ota_handler(
         Ok(h) => h,
         Err(e) => return build_error_response(StatusCode::BAD_REQUEST, e),
     };
-    let sketch_dir = match state.workspace.resolve_safe(&req.file_path) {
-        Ok(full) => full
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| state.workspace.root().to_path_buf()),
+    let sketch_dir = match state.workspace.resolve_sketch_dir(&req.file_path) {
+        Ok(dir) => dir,
         Err(e) => {
             return build_error_response(
                 StatusCode::BAD_REQUEST,

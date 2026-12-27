@@ -358,8 +358,8 @@ async fn dispatch_tool(
                 Ok(f) => f,
                 Err(e) => return (format!("Error: {}", e), true),
             };
-            let full = match ws.resolve_safe(file_path) {
-                Ok(p) => p,
+            let dir = match ws.resolve_sketch_dir(file_path) {
+                Ok(dir) => dir,
                 Err(e) => {
                     return (
                         format!("Error: invalid file_path '{}': {}", file_path, e),
@@ -367,16 +367,6 @@ async fn dispatch_tool(
                     )
                 }
             };
-            if !full.is_file() {
-                return (
-                    format!("Error: sketch file '{}' does not exist.", file_path),
-                    true,
-                );
-            }
-            let dir = full
-                .parent()
-                .map(|d| d.to_path_buf())
-                .unwrap_or_else(|| ws.root().to_path_buf());
             let res = compile_sketch(&dir, fqbn).await;
             let is_err = !res.success;
             (
@@ -399,8 +389,8 @@ async fn dispatch_tool(
                 Ok(p) => p,
                 Err(e) => return (format!("Error: {}", e), true),
             };
-            let full = match ws.resolve_safe(file_path) {
-                Ok(p) => p,
+            let dir = match ws.resolve_sketch_dir(file_path) {
+                Ok(dir) => dir,
                 Err(e) => {
                     return (
                         format!("Error: invalid file_path '{}': {}", file_path, e),
@@ -408,12 +398,6 @@ async fn dispatch_tool(
                     )
                 }
             };
-            if !full.is_file() {
-                return (
-                    format!("Error: sketch file '{}' does not exist.", file_path),
-                    true,
-                );
-            }
             if !policy.allow_upload {
                 return (
                     "Error: upload_sketch is disabled. Start the MCP server with --mcp-allow-upload to authorize firmware flashing."
@@ -421,10 +405,6 @@ async fn dispatch_tool(
                     true,
                 );
             }
-            let dir = full
-                .parent()
-                .map(|d| d.to_path_buf())
-                .unwrap_or_else(|| ws.root().to_path_buf());
             let res = upload_sketch(&dir, fqbn, port).await;
             let is_err = !res.success;
             (

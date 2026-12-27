@@ -1,3 +1,5 @@
+use crate::process_tree::{configure_command, ProcessTree};
+use crate::workspace::{is_symlink_or_reparse, is_within_root};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
@@ -10,10 +12,10 @@ const MAX_CLI_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardDefinition {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub fqbn: &'static str,
-    pub mcu: &'static str,
+    pub id: String,
+    pub name: String,
+    pub fqbn: String,
+    pub mcu: String,
     pub clock_mhz: u32,
     pub flash_kb: u32,
     pub ram_kb: u32,
@@ -106,89 +108,11 @@ pub struct LibraryInfo {
     pub installed: bool,
 }
 
+const EMBEDDED_BOARD_CATALOG: &str = include_str!("../web/src/boards.json");
+
 pub fn supported_boards() -> Vec<BoardDefinition> {
-    vec![
-        BoardDefinition {
-            id: "esp32",
-            name: "ESP32 DevKit v1",
-            fqbn: "esp32:esp32:esp32",
-            mcu: "Xtensa LX6 Dual-Core",
-            clock_mhz: 240,
-            flash_kb: 4096,
-            ram_kb: 520,
-            default_baud: 921_600,
-        },
-        BoardDefinition {
-            id: "esp32s3",
-            name: "ESP32-S3 DevKitC",
-            fqbn: "esp32:esp32:esp32s3",
-            mcu: "Xtensa LX7 Dual-Core + SIMD",
-            clock_mhz: 240,
-            flash_kb: 8192,
-            ram_kb: 512,
-            default_baud: 921_600,
-        },
-        BoardDefinition {
-            id: "uno",
-            name: "Arduino Uno R3",
-            fqbn: "arduino:avr:uno",
-            mcu: "ATmega328P",
-            clock_mhz: 16,
-            flash_kb: 32,
-            ram_kb: 2,
-            default_baud: 115_200,
-        },
-        BoardDefinition {
-            id: "nano",
-            name: "Arduino Nano",
-            fqbn: "arduino:avr:nano",
-            mcu: "ATmega328P",
-            clock_mhz: 16,
-            flash_kb: 32,
-            ram_kb: 2,
-            default_baud: 115_200,
-        },
-        BoardDefinition {
-            id: "mega",
-            name: "Arduino Mega 2560",
-            fqbn: "arduino:avr:mega",
-            mcu: "ATmega2560",
-            clock_mhz: 16,
-            flash_kb: 256,
-            ram_kb: 8,
-            default_baud: 115_200,
-        },
-        BoardDefinition {
-            id: "teensy41",
-            name: "Teensy 4.1",
-            fqbn: "teensy:avr:teensy41",
-            mcu: "ARM Cortex-M7",
-            clock_mhz: 600,
-            flash_kb: 8192,
-            ram_kb: 1024,
-            default_baud: 921_600,
-        },
-        BoardDefinition {
-            id: "pico",
-            name: "Raspberry Pi Pico (RP2040)",
-            fqbn: "rp2040:rp2040:rpipico",
-            mcu: "Dual ARM Cortex-M0+ + PIO",
-            clock_mhz: 133,
-            flash_kb: 2048,
-            ram_kb: 264,
-            default_baud: 115_200,
-        },
-        BoardDefinition {
-            id: "stm32",
-            name: "STM32F103C8 (Blue Pill)",
-            fqbn: "STMicroelectronics:stm32:GenF1",
-            mcu: "ARM Cortex-M3 + Native CAN",
-            clock_mhz: 72,
-            flash_kb: 64,
-            ram_kb: 20,
-            default_baud: 115_200,
-        },
-    ]
+    serde_json::from_str(EMBEDDED_BOARD_CATALOG)
+        .expect("embedded web/src/boards.json board catalog must be valid")
 }
 
 pub fn curated_robotics_libraries() -> Vec<LibraryInfo> {
@@ -273,7 +197,15 @@ pub async fn search_libraries(query: &str) -> Result<Vec<LibraryInfo>, String> {
         }
         BoundedError::Spawn(e) => format!("Failed to launch arduino-cli: {}", e),
         BoundedError::Timeout => "arduino-cli library search timed out.".to_string(),
+        BoundedError::TimeoutCleanup(err) => format!(
+            "arduino-cli library search timed out; process cleanup warning: {}",
+            err
+        ),
         BoundedError::Cancelled => "arduino-cli library search was cancelled.".to_string(),
+        BoundedError::CancelledCleanup(err) => format!(
+            "arduino-cli library search was cancelled; process cleanup warning: {}",
+            err
+        ),
         BoundedError::Wait(e) => format!("Failed while waiting for arduino-cli: {}", e),
     })?;
 
@@ -719,6 +651,7 @@ pub fn enhance_cli_error(stderr: &str, stdout: &str, fqbn: Option<&str>, is_ota:
     out
 }
 
+#[derive(Debug)]
 struct BoundedOutput {
     status: std::process::ExitStatus,
     stdout: String,
@@ -731,7 +664,9 @@ struct BoundedOutput {
 enum BoundedError {
     Spawn(std::io::Error),
     Timeout,
+    TimeoutCleanup(String),
     Cancelled,
+    CancelledCleanup(String),
     Wait(std::io::Error),
 }
 
@@ -784,15 +719,27 @@ async fn run_command_bounded_with_options(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    configure_command(&mut cmd);
     let mut child = cmd.spawn().map_err(BoundedError::Spawn)?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| BoundedError::Spawn(std::io::Error::other("missing stdout pipe")))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| BoundedError::Spawn(std::io::Error::other("missing stderr pipe")))?;
+    let mut tree = ProcessTree::attach(&child);
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = tree.terminate(&mut child).await;
+            return Err(BoundedError::Spawn(std::io::Error::other(
+                "missing stdout pipe",
+            )));
+        }
+    };
+    let stderr = match child.stderr.take() {
+        Some(stderr) => stderr,
+        None => {
+            let _ = tree.terminate(&mut child).await;
+            return Err(BoundedError::Spawn(std::io::Error::other(
+                "missing stderr pipe",
+            )));
+        }
+    };
 
     let work = async {
         let (status, out, err) = tokio::join!(
@@ -806,11 +753,13 @@ async fn run_command_bounded_with_options(
     let result = match cancel {
         Some(flag) => {
             tokio::select! {
+                biased;
                 res = tokio::time::timeout(Duration::from_secs(timeout_secs), work) => res,
                 _ = wait_for_cancel(flag) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    return Err(BoundedError::Cancelled);
+                    return match tree.terminate(&mut child).await {
+                        Ok(()) => Err(BoundedError::Cancelled),
+                        Err(err) => Err(BoundedError::CancelledCleanup(err)),
+                    };
                 }
             }
         }
@@ -818,19 +767,26 @@ async fn run_command_bounded_with_options(
     };
 
     match result {
-        Ok((Ok(status), (out, out_trunc), (err, err_trunc))) => Ok(BoundedOutput {
-            status,
-            stdout: String::from_utf8_lossy(&out).to_string(),
-            stderr: String::from_utf8_lossy(&err).to_string(),
-            stdout_truncated: out_trunc,
-            stderr_truncated: err_trunc,
-        }),
-        Ok((Err(e), _, _)) => Err(BoundedError::Wait(e)),
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            Err(BoundedError::Timeout)
+        Ok((Ok(status), (out, out_trunc), (err, err_trunc))) => {
+            tree.disarm();
+            Ok(BoundedOutput {
+                status,
+                stdout: String::from_utf8_lossy(&out).to_string(),
+                stderr: String::from_utf8_lossy(&err).to_string(),
+                stdout_truncated: out_trunc,
+                stderr_truncated: err_trunc,
+            })
         }
+        Ok((Err(e), _, _)) => {
+            if let Err(cleanup_err) = tree.terminate(&mut child).await {
+                tracing::warn!("process cleanup failed after wait error: {}", cleanup_err);
+            }
+            Err(BoundedError::Wait(e))
+        }
+        Err(_) => match tree.terminate(&mut child).await {
+            Ok(()) => Err(BoundedError::Timeout),
+            Err(err) => Err(BoundedError::TimeoutCleanup(err)),
+        },
     }
 }
 
@@ -944,12 +900,38 @@ async fn run_cli_cmd_with_timeout_env_cancel(
             error_kind: Some("timeout".to_string()),
             memory: None,
         },
+        Err(BoundedError::TimeoutCleanup(err)) => BuildResult {
+            success: false,
+            toolchain_found: true,
+            command: cmd_str,
+            stdout: String::new(),
+            stderr: format!(
+                "Command timed out after {} seconds. Check your internet connection, USB cable, or retry.\nProcess cleanup warning: {}",
+                timeout_secs, err
+            ),
+            duration_ms: start.elapsed().as_millis() as u64,
+            error_kind: Some("timeout".to_string()),
+            memory: None,
+        },
         Err(BoundedError::Cancelled) => BuildResult {
             success: false,
             toolchain_found: true,
             command: cmd_str,
             stdout: String::new(),
             stderr: "Operation cancelled by user.".to_string(),
+            duration_ms: start.elapsed().as_millis() as u64,
+            error_kind: Some("cancelled".to_string()),
+            memory: None,
+        },
+        Err(BoundedError::CancelledCleanup(err)) => BuildResult {
+            success: false,
+            toolchain_found: true,
+            command: cmd_str,
+            stdout: String::new(),
+            stderr: format!(
+                "Operation cancelled by user.\nProcess cleanup warning: {}",
+                err
+            ),
             duration_ms: start.elapsed().as_millis() as u64,
             error_kind: Some("cancelled".to_string()),
             memory: None,
@@ -1087,7 +1069,7 @@ pub async fn install_board_core_cancellable(
                 cancel,
             )
             .await,
-            Err(BoundedError::Cancelled)
+            Err(BoundedError::Cancelled) | Err(BoundedError::CancelledCleanup(_))
         ) {
             return cancelled_result(
                 format!("arduino-cli core update-index --additional-urls {}", url),
@@ -1117,7 +1099,7 @@ pub async fn install_board_core_cancellable(
             cancel,
         )
         .await,
-        Err(BoundedError::Cancelled)
+        Err(BoundedError::Cancelled) | Err(BoundedError::CancelledCleanup(_))
     ) {
         return cancelled_result("arduino-cli core update-index".to_string(), start);
     }
@@ -1130,6 +1112,70 @@ pub async fn install_board_core_cancellable(
         cancel,
     )
     .await
+}
+
+fn prepare_build_output_dir(sketch_dir: &Path) -> Result<std::path::PathBuf, String> {
+    let sketch_meta = std::fs::symlink_metadata(sketch_dir).map_err(|e| {
+        format!(
+            "Sketch directory '{}' is not accessible: {}",
+            sketch_dir.display(),
+            e
+        )
+    })?;
+    if is_symlink_or_reparse(&sketch_meta) {
+        return Err("Sketch directory cannot be a symlink or reparse point.".to_string());
+    }
+    if !sketch_meta.is_dir() {
+        return Err(format!(
+            "Sketch directory '{}' does not exist or is not a directory.",
+            sketch_dir.display()
+        ));
+    }
+    let sketch_canon = std::fs::canonicalize(sketch_dir).map_err(|e| {
+        format!(
+            "Failed to canonicalize sketch directory '{}': {}",
+            sketch_dir.display(),
+            e
+        )
+    })?;
+    let build_out = sketch_dir.join(".astro_build");
+    match std::fs::symlink_metadata(&build_out) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) {
+                return Err(
+                    "Build output directory '.astro_build' cannot be a symlink or reparse point."
+                        .to_string(),
+                );
+            }
+            if !meta.is_dir() {
+                return Err("Build output path '.astro_build' is not a directory.".to_string());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::create_dir(&build_out) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let meta = std::fs::symlink_metadata(&build_out)
+                        .map_err(|e| format!("Failed to inspect build output directory: {}", e))?;
+                    if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                        return Err(
+                            "Build output path '.astro_build' is not a safe directory.".to_string()
+                        );
+                    }
+                }
+                Err(e) => return Err(format!("Failed to create build output directory: {}", e)),
+            }
+        }
+        Err(e) => return Err(format!("Failed to inspect build output directory: {}", e)),
+    }
+    let build_canon = std::fs::canonicalize(&build_out)
+        .map_err(|e| format!("Failed to canonicalize build output directory: {}", e))?;
+    if !is_within_root(&build_canon, &sketch_canon)
+        || build_canon.file_name().and_then(|n| n.to_str()) != Some(".astro_build")
+    {
+        return Err("Build output directory escapes the sketch directory.".to_string());
+    }
+    Ok(build_out)
 }
 
 pub async fn compile_sketch(sketch_dir: &Path, fqbn: &str) -> BuildResult {
@@ -1146,14 +1192,11 @@ pub async fn compile_sketch_cancellable(
         Ok(f) => f,
         Err(e) => return invalid_input_result(e),
     };
-    if !sketch_dir.is_dir() {
-        return invalid_input_result(format!(
-            "Sketch directory '{}' does not exist or is not a directory.",
-            sketch_dir.display()
-        ));
-    }
+    let build_out = match prepare_build_output_dir(sketch_dir) {
+        Ok(path) => path,
+        Err(e) => return invalid_input_result(e),
+    };
     let dir_str = sketch_dir.display().to_string();
-    let build_out = sketch_dir.join(".astro_build");
     let build_str = build_out.display().to_string();
     let cmd_str = format!(
         "arduino-cli compile --fqbn {} --output-dir {} {}",
@@ -1201,14 +1244,11 @@ pub async fn upload_sketch_cancellable(
         Ok(p) => p,
         Err(e) => return invalid_input_result(e),
     };
-    if !sketch_dir.is_dir() {
-        return invalid_input_result(format!(
-            "Sketch directory '{}' does not exist or is not a directory.",
-            sketch_dir.display()
-        ));
-    }
+    let build_out = match prepare_build_output_dir(sketch_dir) {
+        Ok(path) => path,
+        Err(e) => return invalid_input_result(e),
+    };
     let dir_str = sketch_dir.display().to_string();
-    let build_out = sketch_dir.join(".astro_build");
     let build_str = build_out.display().to_string();
     let cmd_str = format!(
         "arduino-cli compile --upload -p {} --fqbn {} --output-dir {} {}",
@@ -1259,14 +1299,11 @@ pub async fn upload_sketch_ota_cancellable(
         Ok(h) => h,
         Err(e) => return invalid_input_result(e),
     };
-    if !sketch_dir.is_dir() {
-        return invalid_input_result(format!(
-            "Sketch directory '{}' does not exist or is not a directory.",
-            sketch_dir.display()
-        ));
-    }
+    let build_out = match prepare_build_output_dir(sketch_dir) {
+        Ok(path) => path,
+        Err(e) => return invalid_input_result(e),
+    };
     let dir_str = sketch_dir.display().to_string();
-    let build_out = sketch_dir.join(".astro_build");
     let build_str = build_out.display().to_string();
     let cmd_str = format!(
         "arduino-cli compile --upload --protocol network -p {} --fqbn {} --output-dir {} {}",
@@ -1302,10 +1339,23 @@ pub async fn upload_sketch_ota_cancellable(
 
 pub fn find_sketch_elf(sketch_dir: &Path) -> Option<std::path::PathBuf> {
     let build_dir = sketch_dir.join(".astro_build");
+    let build_meta = std::fs::symlink_metadata(&build_dir).ok()?;
+    if is_symlink_or_reparse(&build_meta) || !build_meta.is_dir() {
+        return None;
+    }
+    let sketch_canon = std::fs::canonicalize(sketch_dir).ok()?;
+    let build_canon = std::fs::canonicalize(&build_dir).ok()?;
+    if !is_within_root(&build_canon, &sketch_canon) {
+        return None;
+    }
     let entries = std::fs::read_dir(&build_dir).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
         if p.extension().and_then(|e| e.to_str()) == Some("elf") {
+            let meta = std::fs::symlink_metadata(&p).ok()?;
+            if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                continue;
+            }
             return Some(p);
         }
     }
@@ -1325,14 +1375,24 @@ pub fn enrich_build_memory(res: &mut BuildResult, sketch_dir: &Path, fqbn: &str)
         return;
     };
 
-    let history_path = sketch_dir.join(".astro_build").join("last_memory.json");
-    if let Ok(raw) = std::fs::read_to_string(&history_path) {
-        if let Ok(prev) = serde_json::from_str::<SavedMemoryBaseline>(&raw) {
-            if prev.fqbn == fqbn {
-                mem.delta = Some(BuildMemoryDelta {
-                    flash_delta: mem.flash_used as i64 - prev.flash_used as i64,
-                    ram_delta: mem.ram_used as i64 - prev.ram_used as i64,
-                });
+    let Ok(build_out) = prepare_build_output_dir(sketch_dir) else {
+        return;
+    };
+    let history_path = build_out.join("last_memory.json");
+    let history_is_safe = match std::fs::symlink_metadata(&history_path) {
+        Ok(meta) => !is_symlink_or_reparse(&meta) && meta.is_file(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    };
+    if history_is_safe {
+        if let Ok(raw) = std::fs::read_to_string(&history_path) {
+            if let Ok(prev) = serde_json::from_str::<SavedMemoryBaseline>(&raw) {
+                if prev.fqbn == fqbn {
+                    mem.delta = Some(BuildMemoryDelta {
+                        flash_delta: mem.flash_used as i64 - prev.flash_used as i64,
+                        ram_delta: mem.ram_used as i64 - prev.ram_used as i64,
+                    });
+                }
             }
         }
     }
@@ -1342,8 +1402,10 @@ pub fn enrich_build_memory(res: &mut BuildResult, sketch_dir: &Path, fqbn: &str)
         flash_used: mem.flash_used,
         ram_used: mem.ram_used,
     };
-    if let Ok(json) = serde_json::to_string_pretty(&baseline) {
-        let _ = std::fs::write(&history_path, json);
+    if history_is_safe {
+        if let Ok(json) = serde_json::to_string_pretty(&baseline) {
+            let _ = std::fs::write(&history_path, json);
+        }
     }
 
     if let Some(elf_path) = find_sketch_elf(sketch_dir) {
@@ -1655,6 +1717,129 @@ pub fn detect_missing_headers_from_source(source: &str) -> Vec<(String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicU64;
+
+    static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_pid_path() -> PathBuf {
+        let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "astro-toolchain-tree-{}-{}.pid",
+            std::process::id(),
+            id
+        ))
+    }
+
+    fn descendant_command() -> (&'static str, Vec<String>) {
+        #[cfg(windows)]
+        {
+            let script = "$psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = 'ping'; $psi.Arguments = '-n 20 127.0.0.1'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); Set-Content -Path $env:ASTRO_PID_FILE -Value $p.Id; Start-Sleep -Seconds 20";
+            (
+                "powershell",
+                vec![
+                    "-NoProfile".to_string(),
+                    "-Command".to_string(),
+                    script.to_string(),
+                ],
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            (
+                "sh",
+                vec![
+                    "-c".to_string(),
+                    "sleep 20 & echo $! > \"$ASTRO_PID_FILE\"; wait".to_string(),
+                ],
+            )
+        }
+    }
+
+    async fn wait_for_pid_file(path: &Path) -> u32 {
+        for _ in 0..600 {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return pid;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("pid file was not written: {}", path.display());
+    }
+
+    fn fast_exit_command() -> (&'static str, Vec<String>) {
+        #[cfg(windows)]
+        {
+            let script = "Set-Content -Path $env:ASTRO_PID_FILE -Value $PID; exit 0";
+            (
+                "powershell",
+                vec![
+                    "-NoProfile".to_string(),
+                    "-Command".to_string(),
+                    script.to_string(),
+                ],
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            (
+                "sh",
+                vec![
+                    "-c".to_string(),
+                    "echo $$ > \"$ASTRO_PID_FILE\"; exit 0".to_string(),
+                ],
+            )
+        }
+    }
+
+    fn process_exists(pid: u32) -> bool {
+        #[cfg(windows)]
+        {
+            let filter = format!("PID eq {}", pid);
+            let output = std::process::Command::new("tasklist")
+                .args(["/FI", filter.as_str(), "/NH"])
+                .output()
+                .expect("tasklist");
+            String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
+        }
+        #[cfg(unix)]
+        {
+            // SAFETY:
+            // Operation: `libc::kill(pid as i32, 0)`.
+            // Contract: `pid` must be a valid process ID argument; signal 0
+            // performs only existence/permission checking and has no Rust
+            // memory-safety preconditions.
+            // Evidence: `pid` is a positive `u32` read from a PID file written
+            // by the test's own child; `i32::try_from` guards the conversion.
+            // Postcondition: return value 0 or `EPERM` means the process exists;
+            // `ESRCH` means it does not.
+            let Ok(pid) = i32::try_from(pid) else {
+                return false;
+            };
+            let rc = unsafe { libc::kill(pid, 0) };
+            if rc == 0 {
+                true
+            } else {
+                std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = pid;
+            false
+        }
+    }
+
+    async fn wait_until_gone(pid: u32) {
+        for _ in 0..100 {
+            if !process_exists(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("process {} is still alive", pid);
+    }
 
     #[tokio::test]
     async fn read_capped_limits_and_flags_truncation() {
@@ -1710,6 +1895,124 @@ mod tests {
             "cancellation took too long: {:?}",
             start.elapsed()
         );
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_timeout_kills_descendants() {
+        let pid_file = temp_pid_path();
+        let pid_file_text = pid_file.to_string_lossy().to_string();
+        let (program, args) = descendant_command();
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let env = [("ASTRO_PID_FILE", pid_file_text.as_str())];
+        let (result, descendant_pid) = tokio::join!(
+            run_command_bounded_with_options(program, &arg_refs, 10, &env, None),
+            wait_for_pid_file(&pid_file)
+        );
+        assert!(
+            matches!(result, Err(BoundedError::Timeout)),
+            "expected timeout result, got {:?}",
+            result
+        );
+        wait_until_gone(descendant_pid).await;
+        let _ = std::fs::remove_file(&pid_file);
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_cancellation_kills_descendants() {
+        let pid_file = temp_pid_path();
+        let pid_file_text = pid_file.to_string_lossy().to_string();
+        let (program, args) = descendant_command();
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let env = [("ASTRO_PID_FILE", pid_file_text.as_str())];
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let flag2 = flag.clone();
+        let pid_file_for_task = pid_file.clone();
+        let (result, descendant_pid) = tokio::join!(
+            run_command_bounded_with_options(program, &arg_refs, 20, &env, Some(flag.as_ref())),
+            async move {
+                let pid = wait_for_pid_file(&pid_file_for_task).await;
+                flag2.store(true, Ordering::SeqCst);
+                pid
+            }
+        );
+        assert!(
+            matches!(result, Err(BoundedError::Cancelled)),
+            "expected cancellation result, got {:?}",
+            result
+        );
+        wait_until_gone(descendant_pid).await;
+        let _ = std::fs::remove_file(&pid_file);
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_natural_completion_wins_over_delayed_cancel() {
+        let pid_file = temp_pid_path();
+        let pid_file_text = pid_file.to_string_lossy().to_string();
+        let (program, args) = fast_exit_command();
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let env = [("ASTRO_PID_FILE", pid_file_text.as_str())];
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let flag2 = flag.clone();
+        let pid_file_for_task = pid_file.clone();
+        let (result, ()) = tokio::join!(
+            run_command_bounded_with_options(program, &arg_refs, 15, &env, Some(flag.as_ref())),
+            async move {
+                let pid = wait_for_pid_file(&pid_file_for_task).await;
+                wait_until_gone(pid).await;
+                flag2.store(true, Ordering::SeqCst);
+            }
+        );
+        assert!(
+            result.is_ok(),
+            "fast command should complete before delayed cancellation: {:?}",
+            result
+        );
+        let _ = std::fs::remove_file(&pid_file);
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_cancel_before_spawn_returns_cancelled() {
+        let flag = AtomicBool::new(true);
+        let result = run_command_bounded_with_options(
+            "astro-definitely-missing-binary-xyz",
+            &[],
+            5,
+            &[],
+            Some(&flag),
+        )
+        .await;
+        assert!(matches!(result, Err(BoundedError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn run_command_bounded_succeeds_after_cancellation() {
+        #[cfg(windows)]
+        let (long_program, long_args) = ("cmd", vec!["/C", "ping -n 6 127.0.0.1 > nul"]);
+        #[cfg(not(windows))]
+        let (long_program, long_args) = ("sh", vec!["-c", "sleep 5"]);
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let flag2 = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            flag2.store(true, Ordering::SeqCst);
+        });
+        let cancelled = run_command_bounded_with_options(
+            long_program,
+            &long_args,
+            10,
+            &[],
+            Some(flag.as_ref()),
+        )
+        .await;
+        assert!(matches!(cancelled, Err(BoundedError::Cancelled)));
+
+        #[cfg(windows)]
+        let (program, args) = ("cmd", vec!["/C", "exit 0"]);
+        #[cfg(not(windows))]
+        let (program, args) = ("sh", vec!["-c", "exit 0"]);
+        let recovered = run_command_bounded_with_options(program, &args, 5, &[], None).await;
+        let recovered = recovered.expect("subsequent command should succeed");
+        assert!(recovered.status.success());
     }
 
     #[tokio::test]

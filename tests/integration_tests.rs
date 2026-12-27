@@ -179,6 +179,65 @@ fn workspace_conflict_safe_create_duplicate_and_rename_preserve_targets() {
 }
 
 #[test]
+fn board_catalog_is_centralized_and_consistent() {
+    use astro::toolchain::{supported_board_cores, supported_boards, validate_fqbn};
+    use std::collections::HashSet;
+
+    let boards = supported_boards();
+    assert_eq!(boards.len(), 8, "canonical catalog must contain 8 boards");
+    let mut ids = HashSet::new();
+    let mut fqbns = HashSet::new();
+    let cores: HashSet<String> = supported_board_cores().into_iter().map(|c| c.id).collect();
+    for board in &boards {
+        assert!(
+            ids.insert(board.id.clone()),
+            "duplicate board id {}",
+            board.id
+        );
+        assert!(
+            fqbns.insert(board.fqbn.clone()),
+            "duplicate board FQBN {}",
+            board.fqbn
+        );
+        assert!(
+            validate_fqbn(&board.fqbn).is_ok(),
+            "invalid FQBN {}",
+            board.fqbn
+        );
+        let mut parts = board.fqbn.split(':');
+        let core_id = format!(
+            "{}:{}",
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default()
+        );
+        assert!(
+            cores.contains(&core_id),
+            "board {} references core {} missing from supported_board_cores",
+            board.id,
+            core_id
+        );
+        assert!(board.clock_mhz > 0 && board.flash_kb > 0 && board.ram_kb > 0);
+    }
+
+    let raw: serde_json::Value =
+        serde_json::from_str(include_str!("../web/src/boards.json")).expect("boards.json");
+    let entries = raw.as_array().expect("boards.json array");
+    assert_eq!(entries.len(), boards.len());
+    for entry in entries {
+        for field in ["arch", "badge", "tagline", "workbench_label", "voltage"] {
+            assert!(
+                entry
+                    .get(field)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty()),
+                "boards.json entry missing {}",
+                field
+            );
+        }
+    }
+}
+
+#[test]
 fn boards_and_ai_skills_are_populated() {
     assert!(astro::toolchain::supported_boards().len() >= 6);
     assert!(astro::toolchain::curated_robotics_libraries().len() >= 18);
@@ -985,6 +1044,92 @@ fn usb_doctor_diagnose_ports_handles_vid_pid_sorting_and_edge_cases() {
 }
 
 #[test]
+fn usb_doctor_device_aware_flash_verdicts_do_not_depend_on_port_name() {
+    use astro::usb_doctor::{diagnose_ports, FlashVerdict};
+    use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
+
+    let make_usb =
+        |port: &str, vid: u16, pid: u16, mfr: Option<&str>, prod: Option<&str>| SerialPortInfo {
+            port_name: port.to_string(),
+            port_type: SerialPortType::UsbPort(UsbPortInfo {
+                vid,
+                pid,
+                serial_number: None,
+                manufacturer: mfr.map(|s| s.to_string()),
+                product: prod.map(|s| s.to_string()),
+            }),
+        };
+
+    let report = diagnose_ports(vec![
+        SerialPortInfo {
+            port_name: "COM3".into(),
+            port_type: SerialPortType::Unknown,
+        },
+        make_usb("COM7", 0x1A86, 0x7523, Some("WCH"), Some("CH340")),
+        make_usb("COM8", 0x1234, 0x5678, Some("Acme"), Some("Widget")),
+        make_usb(
+            "COM9",
+            0x8087,
+            0x0001,
+            Some("Intel"),
+            Some("Intel(R) Active Management Technology - SOL"),
+        ),
+        SerialPortInfo {
+            port_name: "COM10".into(),
+            port_type: SerialPortType::BluetoothPort,
+        },
+        SerialPortInfo {
+            port_name: "COM11".into(),
+            port_type: SerialPortType::PciPort,
+        },
+    ]);
+    assert_eq!(report.status, "ok");
+    assert_eq!(report.candidate_ports, vec!["COM7"]);
+    assert_eq!(report.uncertain_ports, vec!["COM8"]);
+    for port in ["COM3", "COM9", "COM10", "COM11"] {
+        assert!(
+            report.do_not_flash_ports.iter().any(|p| p == port),
+            "{} should be do_not_flash: {:?}",
+            port,
+            report.do_not_flash_ports
+        );
+    }
+    let amt = report.ports.iter().find(|p| p.port_name == "COM9").unwrap();
+    assert_eq!(amt.flash_verdict, FlashVerdict::DoNotFlash);
+    assert_eq!(amt.interface_kind, "intel_amt_sol");
+
+    let usb_com3 = diagnose_ports(vec![make_usb(
+        "COM3",
+        0x1A86,
+        0x7523,
+        Some("WCH"),
+        Some("CH340"),
+    )]);
+    assert_eq!(usb_com3.status, "ok");
+    assert_eq!(usb_com3.candidate_ports, vec!["COM3"]);
+    assert_eq!(usb_com3.ports[0].flash_verdict, FlashVerdict::Candidate);
+
+    let legacy_com3 = diagnose_ports(vec![SerialPortInfo {
+        port_name: "COM3".into(),
+        port_type: SerialPortType::Unknown,
+    }]);
+    assert_eq!(legacy_com3.status, "warning");
+    assert_eq!(legacy_com3.do_not_flash_ports, vec!["COM3"]);
+    assert_eq!(legacy_com3.ports[0].flash_verdict, FlashVerdict::DoNotFlash);
+
+    let amt_com3 = diagnose_ports(vec![make_usb(
+        "COM3",
+        0x8087,
+        0x0001,
+        Some("Intel"),
+        Some("Intel(R) Active Management Technology - SOL"),
+    )]);
+    assert_eq!(amt_com3.status, "warning");
+    assert_eq!(amt_com3.do_not_flash_ports, vec!["COM3"]);
+    assert_eq!(amt_com3.ports[0].flash_verdict, FlashVerdict::DoNotFlash);
+}
+
+#[test]
 fn toolchain_fqbn_port_and_search_validators() {
     use astro::toolchain::{validate_fqbn, validate_search_query, validate_serial_port};
 
@@ -1771,6 +1916,243 @@ async fn mcp_new_tools_lint_libraries_and_pid_autotune_calc() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+fn create_dir_link(link: &std::path::Path, target: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        let link = link.to_string_lossy().to_string();
+        let target = target.to_string_lossy().to_string();
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", link.as_str(), target.as_str()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (link, target);
+        false
+    }
+}
+
+fn create_file_link(link: &std::path::Path, target: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (link, target);
+        false
+    }
+}
+
+#[test]
+fn workspace_rejects_symlink_and_junction_escapes() {
+    use astro::workspace::WorkspaceManager;
+
+    let base = std::env::temp_dir().join(format!("astro_test_ws_links_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let tmp = base.join("ws");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    let ws = WorkspaceManager::new(tmp.clone());
+
+    let link = tmp.join("escape");
+    assert!(
+        create_dir_link(&link, &outside),
+        "failed to create directory link"
+    );
+    assert!(ws.resolve_safe("escape/secret.txt").is_err());
+    assert!(ws.read_file("escape/secret.txt").is_err());
+    assert!(ws.write_file("escape/new.ino", "x").is_err());
+    assert!(ws.write_file_new("escape/new2.ino", "x").is_err());
+    assert!(ws.duplicate_file("escape/secret.txt", "copy.ino").is_err());
+    assert!(ws.rename_file("escape/secret.txt", "moved.ino").is_err());
+    assert!(ws.delete_file("escape/secret.txt").is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "outside-secret"
+    );
+    assert!(!outside.join("new.ino").exists());
+    assert!(!outside.join("new2.ino").exists());
+
+    let nested = tmp.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(create_dir_link(&nested.join("deep"), &outside));
+    assert!(ws.resolve_safe("nested/deep/secret.txt").is_err());
+    assert!(ws.read_file("nested/deep/secret.txt").is_err());
+    assert!(ws.write_file("nested/deep/new.ino", "x").is_err());
+
+    let file_link = tmp.join("file_link.ino");
+    if create_file_link(&file_link, &outside.join("secret.txt")) {
+        assert!(ws.resolve_safe("file_link.ino").is_err());
+        assert!(ws.read_file("file_link.ino").is_err());
+        assert!(ws.write_file("file_link.ino", "x").is_err());
+        assert!(ws.write_file_new("file_link.ino", "x").is_err());
+        assert!(ws.delete_file("file_link.ino").is_err());
+        assert!(ws.rename_file("file_link.ino", "renamed.ino").is_err());
+        assert!(ws.duplicate_file("file_link.ino", "copy2.ino").is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "outside-secret"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn workspace_rejects_parent_directory_replaced_with_link() {
+    use astro::workspace::WorkspaceManager;
+
+    let base = std::env::temp_dir().join(format!("astro_test_ws_parent_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let tmp = base.join("ws");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    let ws = WorkspaceManager::new(tmp.clone());
+    ws.write_file("safe/file.ino", "inside").unwrap();
+
+    std::fs::remove_dir_all(tmp.join("safe")).unwrap();
+    assert!(create_dir_link(&tmp.join("safe"), &outside));
+
+    assert!(ws.resolve_safe("safe/secret.txt").is_err());
+    assert!(ws.read_file("safe/secret.txt").is_err());
+    assert!(ws.write_file("safe/new.ino", "x").is_err());
+    assert!(ws.write_file_new("safe/new2.ino", "x").is_err());
+    assert!(ws.duplicate_file("safe/secret.txt", "copy.ino").is_err());
+    assert!(ws.rename_file("safe/secret.txt", "moved.ino").is_err());
+    assert!(ws.delete_file("safe/secret.txt").is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "outside-secret"
+    );
+    assert!(!outside.join("new.ino").exists());
+    assert!(!outside.join("new2.ino").exists());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn workspace_rejects_workspace_root_replaced_with_link() {
+    use astro::workspace::WorkspaceManager;
+
+    let base = std::env::temp_dir().join(format!("astro_test_ws_root_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let tmp = base.join("ws");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    let ws = WorkspaceManager::new(tmp.clone());
+    ws.write_file("inside.ino", "inside").unwrap();
+
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert!(create_dir_link(&tmp, &outside));
+
+    assert!(ws.resolve_safe("secret.txt").is_err());
+    assert!(ws.read_file("secret.txt").is_err());
+    assert!(ws.write_file("new.ino", "x").is_err());
+    assert!(ws.write_file_new("new2.ino", "x").is_err());
+    assert!(ws.delete_file("secret.txt").is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "outside-secret"
+    );
+    assert!(!outside.join("new.ino").exists());
+    assert!(!outside.join("new2.ino").exists());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn workspace_concurrent_create_duplicate_and_rename_are_conflict_safe() {
+    use astro::workspace::{WorkspaceError, WorkspaceManager};
+    use std::sync::{Arc, Barrier};
+
+    let tmp = std::env::temp_dir().join(format!("astro_test_ws_concurrent_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ws = WorkspaceManager::new(tmp.clone());
+    ws.write_file("source.ino", "source").unwrap();
+
+    let barrier = Arc::new(Barrier::new(8));
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let ws = ws.clone();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            ws.write_file_new("race_new.ino", &format!("new-{}", i))
+        }));
+    }
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(results
+        .iter()
+        .filter(|r| r.is_err())
+        .all(|r| matches!(r, Err(WorkspaceError::AlreadyExists(_)))));
+    assert!(ws.read_file("race_new.ino").unwrap().starts_with("new-"));
+
+    let barrier = Arc::new(Barrier::new(8));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let ws = ws.clone();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            ws.duplicate_file("source.ino", "race_dup.ino")
+        }));
+    }
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(results
+        .iter()
+        .filter(|r| r.is_err())
+        .all(|r| matches!(r, Err(WorkspaceError::AlreadyExists(_)))));
+    assert_eq!(ws.read_file("race_dup.ino").unwrap(), "source");
+
+    ws.write_file("rename_source.ino", "rename").unwrap();
+    let barrier = Arc::new(Barrier::new(8));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let ws = ws.clone();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            ws.rename_file("rename_source.ino", "race_rename.ino")
+        }));
+    }
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(results.iter().filter(|r| r.is_err()).all(|r| matches!(
+        r,
+        Err(WorkspaceError::AlreadyExists(_)) | Err(WorkspaceError::NotFound(_))
+    )));
+    assert_eq!(ws.read_file("race_rename.ino").unwrap(), "rename");
+    assert!(ws.read_file("rename_source.ino").is_err());
+
+    let entries: Vec<String> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        entries.iter().all(|n| !n.contains(".astro-tmp-")),
+        "temporary files leaked: {:?}",
+        entries
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn workspace_atomic_write_rejects_symlinks_hidden_paths_and_oversized_content() {
     let tmp = std::env::temp_dir().join(format!("astro_test_ws_atomic_{}", std::process::id()));
@@ -1877,6 +2259,97 @@ fn serial_chunk_mixed_console_ansi_and_cobs_frames_do_not_corrupt_each_other() {
         astro::ingest::process_serial_chunk(&wire[split..], 2, &mut cobs_acc, &mut line_acc);
     assert_eq!(second.frames.len(), 1);
     assert_eq!(second.frames[0].timestamp_us, 111);
+}
+
+#[tokio::test]
+async fn mcp_build_artifacts_cannot_escape_workspace_or_be_read_as_source() {
+    use astro::mcp::{handle_mcp_request, handle_mcp_request_with_policy, McpPolicy};
+    use astro::workspace::WorkspaceManager;
+
+    let base = std::env::temp_dir().join(format!("astro_test_mcp_build_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let tmp = base.join("ws");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("marker.txt"), "outside").unwrap();
+    let ws = WorkspaceManager::new(tmp.clone());
+    ws.write_file("sketch/sketch.ino", "void setup(){}")
+        .unwrap();
+    assert!(create_dir_link(
+        &tmp.join("sketch").join(".astro_build"),
+        &outside
+    ));
+
+    let compile = handle_mcp_request(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "compile_sketch", "arguments": {
+                "file_path": "sketch/sketch.ino", "fqbn": "arduino:avr:uno"
+            } }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(compile["result"]["isError"], true);
+    let compile_text = compile["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        compile_text.contains("symlink") || compile_text.contains("reparse"),
+        "unexpected compile error: {}",
+        compile_text
+    );
+    assert!(!outside.join("sketch.ino.elf").exists());
+
+    let upload = handle_mcp_request_with_policy(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "upload_sketch", "arguments": {
+                "file_path": "sketch/sketch.ino", "fqbn": "arduino:avr:uno", "port": "COM9"
+            } }
+        }),
+        McpPolicy {
+            allow_write: false,
+            allow_upload: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(upload["result"]["isError"], true);
+    assert!(!outside.join("sketch.ino.elf").exists());
+
+    let read_hidden = handle_mcp_request(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "read_sketch", "arguments": {
+                "path": "sketch/.astro_build/marker.txt"
+            } }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_hidden["result"]["isError"], true);
+
+    let write_hidden = handle_mcp_request_with_policy(
+        &ws,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "write_sketch", "arguments": {
+                "path": "sketch/.astro_build/evil.ino", "content": "void setup(){}"
+            } }
+        }),
+        McpPolicy {
+            allow_write: true,
+            allow_upload: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(write_hidden["result"]["isError"], true);
+    assert!(!outside.join("evil.ino").exists());
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[tokio::test]

@@ -62,6 +62,10 @@ export function computeReconnectDelayMs(
   return Math.round(exp + jitter);
 }
 
+export function isCancelledBuildResult(result: { error_kind?: string } | null | undefined): boolean {
+  return result?.error_kind === "cancelled";
+}
+
 export async function parseBuildResponse(res: ResponseLike): Promise<ParsedBuildResponse> {
   const raw = await res.text().catch(() => "");
   let parsed: (Partial<BuildResultPayload> & { error?: string; message?: string }) | null = null;

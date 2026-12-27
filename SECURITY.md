@@ -85,7 +85,9 @@ by default:
   `--mcp-allow-upload`.
 - `compile_sketch` is allowed by default and writes build artifacts under the
   sketch's `.astro_build` directory; it does not modify source files or flash
-  hardware.
+  hardware. MCP compile/upload resolve the sketch through the workspace
+  containment checks, reject symlink/reparse-point `.astro_build` directories,
+  and keep `.astro_build` hidden from `read_sketch`/`write_sketch`.
 - Requests are capped at 4 MiB per line; crash-log analysis is capped at 2 MiB.
 - Tool arguments must be JSON objects; paths are resolved through the workspace
   safety checks; FQBNs, serial ports, board IDs, PID profiles, and I2C inputs
@@ -98,14 +100,29 @@ by default:
   Windows reserved device names, NTFS alternate data streams, and trailing
   dots/spaces are rejected.
 - Symlinks and Windows reparse points are rejected along the resolved path, and
-  the final canonical path must remain inside the workspace root.
+  the final canonical path must remain inside the workspace root. Containment is
+  re-verified before and after mutations, and the workspace root itself is
+  checked for replacement.
+- Reads open the final file with no-follow semantics (`O_NOFOLLOW` on Unix,
+  `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and verify the opened handle's
+  final path on Windows. Temporary build files are checked the same way before
+  content is written.
 - Reads and writes are capped at 2 MiB per file. Writes use a temporary file,
   flush/sync, and atomic rename so a failed write preserves the original file.
 - Create-only writes, duplicates, and renames refuse to overwrite an existing
-  target (HTTP 409) and preserve both source and target on conflict. Renames
+  target (HTTP 409) and preserve both source and target on conflict. File
+  renames use an atomic hard-link-then-unlink sequence where supported; renames
   reject moving a directory into itself.
 - Directory walks are bounded by depth and entry count; symlinks are skipped.
   Deleting the workspace root is refused.
+- **Residual TOCTOU risk:** path-based operations (`rename`, `delete`, and the
+  final rename/link step of writes) still have a check-to-use window if a
+  concurrent local process replaces a parent directory with a symlink/junction
+  between verification and the OS call. Windows handle-path verification and
+  Unix no-follow opens close the final-file and read/temp-write cases, but this
+  is not an `openat2`/capability sandbox. Do not treat the workspace as a
+  security boundary against a hostile process already running as the same OS
+  user.
 
 ### Toolchain Process Bounds
 
@@ -113,10 +130,17 @@ by default:
   library names, ZIP paths, serial ports, and OTA hostnames are validated before
   invocation.
 - Child stdout and stderr are capped at 2 MiB each. Commands run with a timeout;
-  on timeout, cancellation, or completion the child is killed and waited on, and
-  `kill_on_drop` is enabled. `POST /api/build/cancel` sets a cancellation flag
-  for the active compile, upload, OTA, or install operation (auth and same-origin
-  checks still apply).
+  on timeout, cancellation, or wait failure the entire process tree is
+  terminated and the direct child is reaped. On Windows the child is assigned to
+  a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (with a `taskkill /T /F`
+  fallback if job assignment/termination fails); on Unix the child runs in its
+  own process group and the group receives `SIGKILL`. `ProcessTree::drop` closes
+  the Windows job or kills the Unix group if the future is dropped while the
+  child is still running. `POST /api/build/cancel` sets a cancellation flag for
+  the active compile, upload, OTA, or install operation (auth and same-origin
+  checks still apply); natural completion is preferred when both completion and
+  cancellation are ready. Cleanup failures are surfaced as a warning in the
+  failed/cancelled result rather than a success.
 - Custom Git/ZIP library installs set `ARDUINO_LIBRARY_ENABLE_UNSAFE_INSTALL=true`
   only for the explicitly approved `arduino-cli lib install` child process; the
   user's global `arduino-cli` configuration is not modified.
@@ -124,6 +148,19 @@ by default:
   Teensy, RP2040 Pico, and STM32 automatically for the install command.
 - `arduino-cli` detection and serial port enumeration are cached briefly to
   avoid repeated process spawns.
+
+### Device and Port Diagnostics
+
+- `usb_doctor` classifies each port from OS device metadata (USB VID/PID,
+  manufacturer/product, Bluetooth, PCI, or unknown/legacy) rather than a
+  hardcoded port name. It emits a structured `flash_verdict`:
+  `candidate` for recognized USB-UART/native USB bridges, `uncertain` for
+  generic or incomplete USB descriptors, and `do_not_flash` for Bluetooth,
+  PCI/system UARTs, legacy/virtual ports, and Intel AMT Serial-over-LAN.
+- `candidate` is not a safety guarantee; the UI and checklist require the user
+  to confirm the board and FQBN before flashing. Unknown/legacy ports are
+  conservatively marked `do_not_flash`, so a management port such as Intel AMT
+  SOL is never treated as a flash target merely because of its COM name.
 
 ### AI Safety Controls
 
@@ -157,11 +194,21 @@ grants in memory for v1.0.0.
   had no supported board attached (only Intel AMT SOL `COM3`) and no
   `arduino-cli`; all board checks are NOT TESTED/BLOCKED. See
   [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md).
-- **Process-tree cleanup:** Timeout handling kills and waits on the direct child
-  process; grandchild processes may survive on some platforms.
-- **Workspace TOCTOU:** Symlink/reparse-point rejection and canonical
-  containment are best-effort and do not provide `openat2` or capability-based
-  race-free guarantees against a concurrent local attacker.
+- **Process-tree cleanup:** Windows Job Objects and Unix process groups are
+  implemented and covered by host-side tests on Windows. If Windows job
+  assignment/termination fails, the fallback `taskkill /T /F` plus direct-child
+  kill may still leave descendants if the OS refuses both; cleanup failures are
+  reported. Unix process-group cleanup is implemented but was not runtime-tested
+  on Linux/macOS in this environment.
+- **Workspace TOCTOU:** Symlink/reparse-point rejection, canonical containment,
+  no-follow final opens, and Windows handle-path verification are implemented,
+  but path-based rename/delete/link operations still have a residual
+  check-to-use window against a concurrent local attacker. This is not an
+  `openat2` or capability-based sandbox.
+- **Live build output streaming:** Build/upload/install output is captured with
+  bounded buffers and returned as a structured result after completion; live
+  streaming is not implemented in this pass. Cancellation and final structured
+  stdout/stderr remain available.
 - **No OS sandbox:** `arduino-cli` and `addr2line` run with the user's
   privileges; ASTRO does not sandbox them.
 - **In-memory approvals:** Approval grants are not persisted and there is no
