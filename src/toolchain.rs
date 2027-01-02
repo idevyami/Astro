@@ -1949,19 +1949,32 @@ mod tests {
         let pid_file = temp_pid_path();
         let pid_file_text = pid_file.to_string_lossy().to_string();
         let (program, args) = fast_exit_command();
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let env = [("ASTRO_PID_FILE", pid_file_text.as_str())];
         let flag = std::sync::Arc::new(AtomicBool::new(false));
-        let flag2 = flag.clone();
-        let pid_file_for_task = pid_file.clone();
-        let (result, ()) = tokio::join!(
-            run_command_bounded_with_options(program, &arg_refs, 15, &env, Some(flag.as_ref())),
-            async move {
-                let pid = wait_for_pid_file(&pid_file_for_task).await;
-                wait_until_gone(pid).await;
-                flag2.store(true, Ordering::SeqCst);
-            }
+        let flag_for_runner = flag.clone();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let runner = tokio::spawn(async move {
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let env = [("ASTRO_PID_FILE", pid_file_text.as_str())];
+            let result = run_command_bounded_with_options(
+                program,
+                &arg_refs,
+                15,
+                &env,
+                Some(flag_for_runner.as_ref()),
+            )
+            .await;
+            let _ = done_tx.send(());
+            result
+        });
+        let pid = wait_for_pid_file(&pid_file).await;
+        wait_until_gone(pid).await;
+        let completed = tokio::time::timeout(Duration::from_secs(5), done_rx).await;
+        assert!(
+            matches!(completed, Ok(Ok(()))),
+            "command runner did not complete after child exit"
         );
+        flag.store(true, Ordering::SeqCst);
+        let result = runner.await.expect("runner task");
         assert!(
             result.is_ok(),
             "fast command should complete before delayed cancellation: {:?}",

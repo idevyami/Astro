@@ -63,6 +63,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Audit Web Dependencies
+        working-directory: web
+        run: npm audit --package-lock-only --audit-level=high
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
